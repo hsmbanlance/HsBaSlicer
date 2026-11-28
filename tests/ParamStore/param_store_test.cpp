@@ -447,6 +447,110 @@ BOOST_AUTO_TEST_CASE(lib_param_ops_round_trip)
     RemoveQuiet(path);
 }
 
+// 7b. 后处理两个 kind：反射表覆盖全部业务字段（不含 ABI 守卫），落库读回后逐列相等，
+//     其中 coating 的 zones_json 是含引号的长串，用于验证字符串列不被截断或转义破坏。
+BOOST_AUTO_TEST_CASE(post_processing_param_round_trip)
+{
+    RegisterPipelineConfigTypes();
+
+    TypeInfo* machine = GetTypeInfo<HsBaMachinePipelineConfig_t>();
+    TypeInfo* coating = GetTypeInfo<HsBaCoatingPipelineConfig_t>();
+    BOOST_CHECK(IsPipelineConfigType(machine));
+    BOOST_CHECK(IsPipelineConfigType(coating));
+    BOOST_CHECK_EQUAL(machine->fields.size(), 14u);
+    BOOST_CHECK_EQUAL(coating->fields.size(), 14u);
+    BOOST_CHECK(machine->fields.count("scan_path") == 1);
+    BOOST_CHECK(machine->fields.count("post_process_lua_script") == 1);
+    BOOST_CHECK(coating->fields.count("zones_json") == 1);
+    BOOST_CHECK(coating->fields.count("color_source_path") == 1);
+    BOOST_CHECK(coating->fields.count("export_mask_images") == 1);
+    // struct_size / capture_geometry / cancel_flag 是传输与 GUI 守卫，不进宽表 schema
+    for (const char* guard : {"struct_size", "capture_geometry", "cancel_flag"})
+    {
+        BOOST_CHECK_EQUAL(machine->fields.count(guard), 0u);
+        BOOST_CHECK_EQUAL(coating->fields.count(guard), 0u);
+    }
+    BOOST_CHECK(TagOf(machine) == PipelineConfigTag::Machine);
+    BOOST_CHECK(TagOf(coating) == PipelineConfigTag::Coating);
+    BOOST_CHECK_EQUAL(DefaultTableName(PipelineConfigTag::Machine), "hsba_param_machine");
+    BOOST_CHECK_EQUAL(DefaultTableName(PipelineConfigTag::Coating), "hsba_param_coating");
+    BOOST_CHECK(TagFromName("machine") == PipelineConfigTag::Machine);
+    BOOST_CHECK(TagFromName("coating") == PipelineConfigTag::Coating);
+
+    auto path = TempDbPath("postproc");
+    RemoveQuiet(path);
+    ParamStoreConn conn;
+    conn.backend = ParamBackend::Sqlite;
+    conn.sqlitePath = path.string();
+
+    HsBaMachinePipelineConfig_t msrc = HsBaMachineConfigDefault();
+    msrc.model_name = "pool_target";
+    msrc.model_path = "/u/target.stl";
+    msrc.scan_name = "pool_scan";
+    msrc.scan_path = "/u/scan.vdb";
+    msrc.stock_allowance = 0.15f;
+    msrc.layer_height = 0.25f;
+    msrc.cutter_diameter = 8.0f;
+    msrc.stepover = 2.5f;
+    msrc.strategy = HSBA_MACHINE_ZIGZAG;
+    msrc.axis = HSBA_MACHINE_AXIS_X;
+    msrc.voxel_size = 0.05f;
+    msrc.outlier_k = 12;
+    msrc.output_path = "/u/part.nc";
+    msrc.post_process_lua_script = "function f() end";
+
+    BOOST_CHECK(SavePipelineParams(conn, ParamPipelineKind::Machine, "", "m1", &msrc).success);
+    HsBaMachinePipelineConfig_t mdst = HsBaMachineConfigDefault();
+    BOOST_CHECK(LoadPipelineParams(conn, ParamPipelineKind::Machine, "", "m1", &mdst).success);
+    BOOST_CHECK(AnyMapsEqual(ReflectAnyObject(AnyObject(machine, &msrc)), ReflectAnyObject(AnyObject(machine, &mdst))));
+    BOOST_CHECK(mdst.strategy == HSBA_MACHINE_ZIGZAG);
+    BOOST_CHECK(mdst.axis == HSBA_MACHINE_AXIS_X);
+    BOOST_CHECK_SMALL(mdst.stock_allowance - 0.15f, 1e-6f);
+    BOOST_CHECK_EQUAL(mdst.outlier_k, 12);
+    FreeLoadedConfigStrings(ParamPipelineKind::Machine, &mdst);
+    BOOST_CHECK(mdst.model_path == nullptr);
+
+    // 长 zones_json：引号、逗号、负号与小数都要原样回来
+    std::string zones = "[";
+    for (int i = 0; i < 20; ++i)
+    {
+        zones += std::string(i ? "," : "") + "\"name\":\"zone-" + std::to_string(i) +
+                 "\\\",\"offset\":-0.0" + std::to_string(i) + ",\"z_from\":0.5,\"z_to\":120.25\"";
+    }
+    zones += "]";
+    BOOST_CHECK_GT(zones.size(), 500u);
+
+    HsBaCoatingPipelineConfig_t csrc = HsBaCoatingConfigDefault();
+    csrc.model_path = "/u/part.stl";
+    csrc.mode = HSBA_COAT_PLATING;
+    csrc.coat_thickness = 0.08f;
+    csrc.zones_json = zones.c_str();
+    csrc.color_source_path = "/u/part.obj";
+    csrc.spray_pitch = 3.5f;
+    csrc.spray_axis = HSBA_MACHINE_AXIS_Y;
+    csrc.samples_per_turn = 96;
+    csrc.robot_brand = "FANUC";
+    csrc.output_path = "/u/spray.mod";
+    csrc.export_mask_images = 0;
+
+    BOOST_CHECK(SavePipelineParams(conn, ParamPipelineKind::Coating, "", "c1", &csrc).success);
+    HsBaCoatingPipelineConfig_t cdst = HsBaCoatingConfigDefault();
+    BOOST_CHECK(LoadPipelineParams(conn, ParamPipelineKind::Coating, "", "c1", &cdst).success);
+    BOOST_CHECK(AnyMapsEqual(ReflectAnyObject(AnyObject(coating, &csrc)), ReflectAnyObject(AnyObject(coating, &cdst))));
+    BOOST_REQUIRE(cdst.zones_json != nullptr);
+    BOOST_CHECK_EQUAL(std::string(cdst.zones_json), zones);
+    // 颜色源是一个普通字符串字段，同样必须原样回来（含目录与扩展名）
+    BOOST_REQUIRE(cdst.color_source_path != nullptr);
+    BOOST_CHECK_EQUAL(std::string(cdst.color_source_path), "/u/part.obj");
+    BOOST_CHECK(cdst.mode == HSBA_COAT_PLATING);
+    BOOST_CHECK(cdst.spray_axis == HSBA_MACHINE_AXIS_Y);
+    BOOST_CHECK_EQUAL(cdst.export_mask_images, 0);
+    BOOST_CHECK_SMALL(cdst.coat_thickness - 0.08f, 1e-6f);
+    FreeLoadedConfigStrings(ParamPipelineKind::Coating, &cdst);
+
+    RemoveQuiet(path);
+}
+
 // 8. C 导出冒烟（HsBaSavePipelineParams / HsBaLoadPipelineParams / 释放）
 BOOST_AUTO_TEST_CASE(c_api_param_store_smoke)
 {

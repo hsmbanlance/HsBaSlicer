@@ -566,6 +566,8 @@ if(HSBA_SLICER_BUILD_SAMPLES)
   add_subdirectory("samples/TDP")
   add_subdirectory("samples/WAAM")
   add_subdirectory("samples/Custom")
+  add_subdirectory("samples/Machine")
+  add_subdirectory("samples/Coating")
   add_subdirectory("samples/CsgModel")
   add_subdirectory("samples/LibHsBaSlicer")
 endif()
@@ -649,6 +651,8 @@ install(FILES
     DllHsBaSlicer/waam_pipeline.h
     DllHsBaSlicer/file_transfer_pipeline.h
     DllHsBaSlicer/custom_pipeline.h
+    DllHsBaSlicer/machine_pipeline.h
+    DllHsBaSlicer/coating_pipeline.h
     DllHsBaSlicer/param_store_pipeline.h
     DllHsBaSlicer/config_json_pipeline.h
     DllHsBaSlicer/pipeline_convert.h
@@ -719,6 +723,8 @@ install(FILES
     LibHsBaSlicer/Pipeline/tdp_pipeline.hpp
     LibHsBaSlicer/Pipeline/waam_pipeline.hpp
     LibHsBaSlicer/Pipeline/custom_pipeline.hpp
+    LibHsBaSlicer/Pipeline/machine_pipeline.hpp
+    LibHsBaSlicer/Pipeline/coating_pipeline.hpp
     LibHsBaSlicer/Extends/lua_pipeline.hpp
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/HsBaSlicer/LibHsBaSlicer
 )

@@ -1671,9 +1671,73 @@ if(TARGET DllHsBaSlicer)
     )
   endif()
 
+  # subtractive post-processing through the C ABI (band planning, G-code writer, cancellation)
+  add_executable(gui_machine_pipeline_test
+      GuiApi/machine_pipeline_test.cpp
+  )
+
+  target_link_libraries(gui_machine_pipeline_test
+      PRIVATE
+      DllHsBaSlicer
+      HsBaPipelineTypes
+      Boost::unit_test_framework
+  )
+
+  target_include_directories(gui_machine_pipeline_test PRIVATE ${CMAKE_SOURCE_DIR})
+  target_compile_definitions(gui_machine_pipeline_test PRIVATE BOOST_TEST_DYN_LINK)
+
+  enable_testing()
+  add_test(NAME gui_machine_pipeline_test COMMAND $<TARGET_FILE:gui_machine_pipeline_test>)
+
+  if(HSBA_RUN_TESTS_AFTER_BUILD)
+    add_custom_command(TARGET gui_machine_pipeline_test POST_BUILD
+      COMMAND ${CMAKE_CTEST_COMMAND} -V -R gui_machine_pipeline_test
+    )
+  endif()
+
+  # Thread parity (ADR requirement): the same binary re-run with the shared pipeline pool
+  # collapsed to a single worker has to satisfy every expectation above on the serial path.
+  # The cases use fixed temp-file names, so both entries are pinned serial to keep a -j run
+  # from racing the two processes against each other.
+  add_test(NAME gui_machine_pipeline_test_single_thread COMMAND $<TARGET_FILE:gui_machine_pipeline_test>)
+  set_tests_properties(gui_machine_pipeline_test_single_thread PROPERTIES
+      ENVIRONMENT "HSBA_PIPELINE_THREADS=1" RUN_SERIAL TRUE)
+
+  # coating post-processing through the C ABI (zones, robot program, mask images, plating budget)
+  add_executable(gui_coating_pipeline_test
+      GuiApi/coating_pipeline_test.cpp
+  )
+
+  target_link_libraries(gui_coating_pipeline_test
+      PRIVATE
+      DllHsBaSlicer
+      HsBaPipelineTypes
+      Boost::unit_test_framework
+  )
+
+  target_include_directories(gui_coating_pipeline_test PRIVATE ${CMAKE_SOURCE_DIR})
+  target_compile_definitions(gui_coating_pipeline_test PRIVATE BOOST_TEST_DYN_LINK)
+
+  enable_testing()
+  add_test(NAME gui_coating_pipeline_test COMMAND $<TARGET_FILE:gui_coating_pipeline_test>)
+
+  if(HSBA_RUN_TESTS_AFTER_BUILD)
+    add_custom_command(TARGET gui_coating_pipeline_test POST_BUILD
+      COMMAND ${CMAKE_CTEST_COMMAND} -V -R gui_coating_pipeline_test
+    )
+  endif()
+
+  # Same thread-parity entry as the subtractive pipeline: slice, spray and mask stages fan out
+  # over ParallelForLayers, so the serial path must reproduce every program and mask set.
+  add_test(NAME gui_coating_pipeline_test_single_thread COMMAND $<TARGET_FILE:gui_coating_pipeline_test>)
+  set_tests_properties(gui_coating_pipeline_test_single_thread PROPERTIES
+      ENVIRONMENT "HSBA_PIPELINE_THREADS=1" RUN_SERIAL TRUE)
+
   # text CSG through the C ABI (capability probe, script build, failure reasons).
-  # Gated on the CAD kernel like occt_model_test: without it the probe answers 0.
-  if(TARGET HsBaSlicerCADModel)
+  # Gated on the compile state cadmodel publishes, not on the CAD target: the kernel is still
+  # needed for STEP loading in a build that left the DRAW bridge out (HSBA_ENABLE_TEXT_CSG=OFF via
+  # AUTO, which is what a REST server build resolves to), and every case here requires the bridge.
+  if(HSBA_TEXT_CSG_ENABLED)
     add_executable(gui_csg_cabi_test
         GuiApi/csg_cabi_test.cpp
     )
