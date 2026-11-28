@@ -21,6 +21,11 @@ cmake --build --preset <现有preset>
 若只设 `HSBA_BUILD_REST_API=ON` 而未启用 `rest-api`，配置会以 `FATAL_ERROR` 失败并
 提示启用（检测逻辑与既有的 `HSBA_COPL` 模式对称）。
 
+启用 REST 的构建同时会**自动关掉文本 CSG**：`HSBA_ENABLE_TEXT_CSG` 默认为 `AUTO`，而 `AUTO` 在
+`HSBA_BUILD_REST_API=ON` 时解为 `OFF`，`USE_OCCT_DRAW` 因此保持未定义，OCCT DRAW 桥接根本不参与
+编译（见[文本 CSG 不参与构建](#文本-csg-不参与构建)）。确实需要保留时显式传
+`-DHSBA_ENABLE_TEXT_CSG=ON`，配置阶段会以告警把这一取舍显示出来。
+
 只有 HTTP 传输层（`routes.cpp`）依赖 cpp-httplib。非 HTTP 单元（`content_negotiate`、
 `config_bridge`、`pipeline_executor`、`job_manager`、`server_config`、`auth_gate`、
 `upload_bridge`、`upload_store`）不依赖 HTTP，由 `tests/RestApi/` 下的独立单元测试覆盖。
@@ -72,7 +77,7 @@ ini 未给出对应值时生效（镜像因此可以不含 token）。文件缺�
 
 | 方法 | 路径 | 用途 | 底层调用 |
 |---|---|---|---|
-| `GET` | `/api/health` | 存活探针（状态 + 运行时长）。 | 进程内 |
+| `GET` | `/api/health` | 存活探针（状态、运行时长、`text_csg` 能力位）。 | 进程内 |
 | `GET` | `/api/version` | 库版本。 | `HsBaGetVersionJson/Xml` |
 | `GET` | `/api/pipelines` | 支持的 pipeline 种类。 | 分发表 |
 | `GET` | `/api/pipelines/{kind}/default-config` | 某 kind 的默认配置。 | `HsBaCreateDefault*Config` |
@@ -94,7 +99,7 @@ ini 未给出对应值时生效（镜像因此可以不含 token）。文件缺�
 | `PUT` | `/api/params/{kind}/{key}` | upsert 配置到 ParamStore。 | `HsBaSavePipelineParams` |
 | `GET` | `/api/params/{kind}/{key}` | 从 ParamStore 读取配置。 | `HsBaLoadPipelineParams` |
 
-`{kind}` 取值：`fdm`、`sla`、`sls`、`slm`、`lom`、`tdp`、`waam`、`custom`、`filetransfer`。
+`{kind}` 取值：`fdm`、`sla`、`sls`、`slm`、`lom`、`tdp`、`waam`、`custom`、`filetransfer`、`machine`、`coating`。
 
 同时提供服务字面量（实施计划）别名：`GET /api/kinds`（≡ `/api/pipelines`）、
 `GET /api/config/default/{kind}`（≡ `/api/pipelines/{kind}/default-config`）、
@@ -137,6 +142,7 @@ cancel` 会得到 `409 job already finished`，但作业记录仍可查。
 校验、proto 消息或参数宽表中；`custom` 与 `filetransfer` 不采集几何，这三个端点永远返回 `404`。
 **螺旋运行**（`fdm`、`tdp`、`waam` 配置里的 `spiral_mode = 1`）除了逐层环以外还会存下它挤出
 的那一条不间断直线，由下文的 `/geometry/path` 提供；摘要里的 `has_path` 会告诉你该不该去请求它。
+两条后处理工序没有螺旋开关：`machine` 存整条刀路、`coating` 存整条枪路（路径本身就是它们的产物），开了采集时 `has_path` 随之为 `1`（唯一例外是该次运行没有产出任何走刀）。
 
 ### `GET /api/jobs/{id}/geometry`
 
@@ -172,8 +178,10 @@ cancel` 会得到 `409 job already finished`，但作业记录仍可查。
 ```
 
 坐标单位为毫米，`xy` 是扁平的 `x0,y0,x1,y1,...`（以此控制响应体体积）；`closed=1` 为闭合轮廓，
-`0` 为开放折线。槽位含义按工艺不同：FDM 三个槽均有数据；SLA 的地板/筏层只出现在 **layer 0 的
-`fills`**；SLS / SLM / LOM / TDP / WAAM 只有 `outlines`。
+`0` 为开放折线。槽位含义按工序不同：FDM 三个槽均有数据；SLA 的地板/筏层只出现在 **layer 0 的
+`fills`**；SLS / SLM / LOM / TDP / WAAM 只有 `outlines`；`machine` 的 `outlines` 是目标 CAD 截面、
+`fills` 是该层待磨除的材料带；`coating` 的 `outlines` 是镀层包络（`plating`）或零件截面、
+`fills` 是该层生效的分区掩膜。
 
 几何只在作业**终态之后**可读（采集发生在流水线末尾）；越界的 `{layer}` 返回
 `404 layer index out of range`（`detail` 带 `layer_count=N`），非数字层号返回
@@ -266,13 +274,19 @@ SLM、LOM、TDP 的条目名来自调用方提供的导出 Lua，它存什么都
 
 `POST /api/jobs/{kind}` 除 JSON/XML 请求体外还接受 **`multipart/form-data`**：一个名为
 `config` 的 part（JSON 或 XML，由该 part 的 `Content-Type` 决定），加一个名为 `model`
-的 part（模型文件）。
+的 part（模型文件）。`coating` 作业可再带一个名为 `color` 的 part，存放零件的颜色源（带 .mtl 的
+.obj、带色的 .ply，以及装了可选依赖 cgltf 时的 .glb/.gltf）。
 
 ```sh
 curl -X POST http://127.0.0.1:8080/api/jobs/fdm \
      -F 'config=@fdm.json;type=application/json' \
      -F 'model=@cube.stl'
 # 202 + Location: /api/jobs/job-7
+
+curl -X POST http://127.0.0.1:8080/api/jobs/coating \
+     -F 'config=@coating.json;type=application/json' \
+     -F 'model=@part.stl' \
+     -F 'color=@part.obj'
 ```
 
 服务端处理顺序：
@@ -281,11 +295,19 @@ curl -X POST http://127.0.0.1:8080/api/jobs/fdm \
 2. 落盘到 `<upload_dir>/<job-id>/<清洗名>`，并将该路径反射注入配置的 `model_path`
    （若结构体声明了 `model_name`，则填入客户端原始名）。字符串复制进 `StringArena`，
    与 `DeserializeConfig` 同一所有权模型（**禁止 malloc**）。
-3. 登记进上传池并提交作业；作业被 worker 取走前条目状态为 `in_use`，不会被回收。
+3. `color` part 落在**同一个**作业目录里，并反射注入 `color_source_path`；只有 `coating` 声明了该
+   字段，其他工序带了它会被 400 拒绝。
+4. 两个文件都登记进上传池并提交作业；作业被 worker 取走前条目状态为 `in_use`，不会被回收。
 
-失败路径：`400`（缺 `config`/`model` part、config 解析失败，或该 kind 没有 `model_path`，
-例如 `filetransfer`）、`413`（模型文件超 `max_file_mb`）、`429`（作业队列满）、`503`
-（`[upload] dir` 未配置，或上传池已满）。任一失败都会删除刚落盘的文件。
+失败路径：`400`（缺 `config`/`model` part、config 解析失败、该 kind 没有 `model_path`（例如
+`filetransfer`），或在不支持的颜色字段的工序上带了 `color`）、`413`（模型或颜色文件超
+`max_file_mb`）、`429`（作业队列满）、`503`（`[upload] dir` 未配置，或上传池已满——注意带颜色的
+上色提交会占两个池位）、`500`（文件写盘失败）。任一失败都会删除刚落盘的文件。
+
+> 上传绑定 `model_path`，外加 `coating` 提交里可选 `color` 部件的 `color_source_path`（反射按名匹配）。
+> `machine` 因此把上传落点留给**目标 CAD/网格**；
+> 实测点云不能靠 multipart 携带，只能先 `HsBaPublishModel` 后用 `scan_name` 引用，或给服务端可达的
+> `scan_path`。两者都没给时 `machine` 只磨名义余量，不会失败。
 
 ### 上传池与保留策略
 
@@ -322,14 +344,16 @@ custom 返回脚本的返回值文本，其余工序返回 `export_path` 指向�
 
 各工序的产物形态不同，但走同一条回报路径：`fdm` 写 G-code 文本；`sla`、`sls`、`slm`、`lom`、`tdp`
 写 zip 包（由结果结构的 `export_path` 回报）；`waam` 写机器人路径文本；`custom` 由脚本自行决定写什么，
-并用 `HsBa.setOutputPath` 回报路径。其中 `sls`/`slm`/`lom`/`tdp` 没有内置导出器，必须给出
+并用 `HsBa.setOutputPath` 回报路径；`machine` 写 NC/刀路文本（结果里就叫 `output_path`，没有
+`export_path`）；`coating` 写机器人程序文本，逐层掩膜图则落在程序旁的 `<名>_masks/` 子目录（由
+`mask_dir` 回报，不占用下载端点）。其中 `sls`/`slm`/`lom`/`tdp` 没有内置导出器，必须给出
 `export_lua_script`；`custom` 必须给出 `pipeline_lua_script` 或 `pipeline_lua_source`。缺少这些脚本时
 作业以 `failed` 结束且 `output_path` 保持为空——服务端绝不会回报一个并未写出的文件。
 `custom` 写出的文件只能按 `output_path` 取用，因为它的 result 端点让位于脚本返回值。
 
 文件分支的 `Content-Disposition` 只携带 `output_path` 的最后一段文件名，不泄露服务端目录；
 名字中出现引号、反斜杠或控制字符时退回作业 id，内联文本分支不发该头。Web 控制台按同一
-规则决定保存名（无头时按工序补上扩展名：`.gcode`、`.zip`、`.txt`），并提供 **Preview** 面板：
+规则决定保存名（无头时按工序补上扩展名：`.gcode`、`.zip`、`.txt`、`.nc`），并提供 **Preview** 面板：
 文本类结果渲染前 64 KiB 并报告整个文件的字节数与行数，二进制结果只报名称与大小。该契约由
 `tests/RestApi/endpoint_http_test.cpp`（把生产路由表装到真实 cpp-httplib 监听上）与
 `webui/test/e2e.test.js`（用示例下载的开放模型真实跑一遍所有会写文件的工序）覆盖。
@@ -374,7 +398,9 @@ node server.js --rest-url http://127.0.0.1:8080 --token "$HSBA_REST_AUTH_TOKEN"
 # http://127.0.0.1:5080/
 ```
 
-代理像普通客户端一样调用 API，因此服务端的端点、格式协商、上传与鉴权契约均无变化。
+代理像普通客户端一样调用 API，因此服务端的端点、格式协商、上传与鉴权契约均无变化。控制台
+的 Slicing 面板在模型文件旁还有一个「Colour file」输入，只有选中 `coating` 时才可填，对应上面
+的第三个 multipart 部件。
 
 ## 切片流程
 
@@ -399,6 +425,27 @@ node server.js --rest-url http://127.0.0.1:8080 --token "$HSBA_REST_AUTH_TOKEN"
 （删除上传）、条目展开后超过 32 MiB（`package entry too large`）、`413` 模型文件超过 `[upload] max_file_mb`、`429` 队列已满、`503` 未配置 ParamStore
 或未启用模型上传 / 上传池已满。`DELETE /api/jobs/{id}` 与 `DELETE /api/uploads/{id}` 成功
 返回 `204`；`POST /api/jobs/{id}/cancel` 成功返回 `202`（取消尚在展开中，不是已完成）。
+
+## 文本 CSG 不参与构建
+
+自定义流水线可以用文本而不是模型文件来描述几何：`HsBa.buildCsgModel(name, script)` 把这段文本
+交给 OpenCASCADE 的 DRAW Test Harness，而后者是本进程里的一个完整 Tcl 解释器。它没有任何隔离——
+`exec`、`open`、`source`、`file` 全部可用，一段脚本等价于在服务机上执行一次 shell；而一段踩中 OCCT
+缺陷的脚本结束的是整个进程，不是单个作业。一个对外接请求的服务不该提供这种东西，所以启用 REST 的
+构建把 `HSBA_ENABLE_TEXT_CSG` 的 `AUTO` 解为 `OFF`，该能力根本不编译进二进制：
+
+- `GET /api/health` 回答 `"text_csg": false`，调用方可以直接隐藏该入口，而不是提交一个注定失败的作业。
+- `HsBa.buildCsgModel` 报出一个可捕获的 Lua 错误，内里点名 DRAW Test Harness；作业以该原因失败，
+  不会发布 output_path。
+- `HsBaTextCsgAvailable()` 返回 `0`，`HsBaBuildCsgModel()` 直接带原因拒绝，走 C ABI 的宿主与 HTTP 层
+  得到一致的答案。
+
+其余一切不变：模型文件、其他流水线、Lua 脚本的其他部分照常工作。但不要把本项开关误读为沙箱——
+`pipeline_lua_source` 仍是 `luaL_openlibs` 全开的 Lua（`os.execute` 直接可用），`pipeline_lua_script`
+仍是服务端会去读的路径。关掉文本 CSG 只是移除了 Tcl 求值面，并没有让 custom 端点对脚本自身的选择安全。
+
+要在部署构建里恢复该能力，配置时加 `-DHSBA_ENABLE_TEXT_CSG=ON`（同时保留提供 `opencascade[tcl]` 的
+`text-csg` vcpkg manifest feature），配置阶段会用告警把接受的风险写出来。
 
 ## 安全说明
 

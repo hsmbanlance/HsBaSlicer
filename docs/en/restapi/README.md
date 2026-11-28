@@ -25,6 +25,12 @@ If `HSBA_BUILD_REST_API=ON` is set without the `rest-api` feature, configuration
 fails with a `FATAL_ERROR` telling you to enable it (the detection mirrors the
 existing `HSBA_COPL` pattern).
 
+A REST-enabled build also turns **text CSG off** by itself: `HSBA_ENABLE_TEXT_CSG` defaults to
+`AUTO`, and `AUTO` resolves to off once `HSBA_BUILD_REST_API=ON`. `USE_OCCT_DRAW` then stays
+undefined and the OCCT DRAW bridge is not compiled in at all (see
+[Text CSG is compiled out](#text-csg-is-compiled-out)). Pass `-DHSBA_ENABLE_TEXT_CSG=ON` to keep it
+anyway, which the configuration reports as a warning.
+
 The HTTP transport layer (`routes.cpp`) is the only part that needs
 cpp-httplib. The non-HTTP units (`content_negotiate`, `config_bridge`,
 `pipeline_executor`, `job_manager`, `server_config`, `auth_gate`, `upload_bridge`,
@@ -84,7 +90,7 @@ are bridged through `param_reflect` reflection field-by-field (`config_bridge`).
 
 | Method | Path | Purpose | Underlying call |
 |---|---|---|---|
-| `GET` | `/api/health` | Liveness probe (status + uptime). | in-process |
+| `GET` | `/api/health` | Liveness probe (status, uptime, `text_csg` capability bit). | in-process |
 | `GET` | `/api/version` | Library version. | `HsBaGetVersionJson/Xml` |
 | `GET` | `/api/pipelines` | Supported pipeline kinds. | dispatch table |
 | `GET` | `/api/pipelines/{kind}/default-config` | Default config for a kind. | `HsBaCreateDefault*Config` |
@@ -106,8 +112,8 @@ are bridged through `param_reflect` reflection field-by-field (`config_bridge`).
 | `PUT` | `/api/params/{kind}/{key}` | Upsert a config into the ParamStore. | `HsBaSavePipelineParams` |
 | `GET` | `/api/params/{kind}/{key}` | Load a config from the ParamStore. | `HsBaLoadPipelineParams` |
 
-`{kind}` is one of: `fdm`, `sla`, `sls`, `slm`, `lom`, `tdp`, `waam`, `custom`,
-`filetransfer`.
+`{kind}` is one of: `fdm`, `sla`, `sls`, `slm`, `lom`, `tdp`, `waam`, `custom`, `filetransfer`,
+`machine`, `coating`.
 
 Spec-verbatim aliases are also served: `GET /api/kinds` (≡ `/api/pipelines`),
 `GET /api/config/default/{kind}` (≡ `/api/pipelines/{kind}/default-config`), and
@@ -154,6 +160,9 @@ never appears in `default-config`, body validation, proto messages or the parame
 A **spiral run** — `spiral_mode = 1` in the config of `fdm`, `tdp` or `waam` — additionally stores the
 one uninterrupted line it deposited, which `/geometry/path` below serves; the overview tells you
 whether to ask for it via `has_path`.
+The two post-processing kinds have no spiral switch: `machine` stores the whole tool path and
+`coating` the whole gun path — the path *is* their product — so with capture on, `has_path` comes
+back `1` (the one exception being a run that produced no pass at all).
 
 ### `GET /api/jobs/{id}/geometry`
 
@@ -192,7 +201,9 @@ will succeed, so a client never has to probe a run that deposited no continuous 
 Coordinates are millimetres and `xy` is flat `x0,y0,x1,y1,...` (to keep bodies small);
 `closed=1` marks a closed contour, `0` an open polyline. Slot meaning depends on the process: FDM
 fills all three; the SLA raft/bottom sheet appears **only in `fills` of layer 0**; SLS / SLM / LOM /
-TDP / WAAM provide `outlines` only.
+TDP / WAAM provide `outlines` only; for `machine` the `outlines` are the target CAD sections and the
+`fills` the material band to be ground away on that level; for `coating` the `outlines` are the
+plating envelope (`plating` mode) or the part section, and the `fills` the zone masks in effect.
 
 Geometry is readable only **after** the job reaches a terminal state (capture happens at the end of
 the pipeline). An out-of-range `{layer}` yields `404 layer index out of range` (with
@@ -298,13 +309,20 @@ attempt is rejected without the file system being touched at all.
 
 Besides a JSON/XML body, `POST /api/jobs/{kind}` accepts **`multipart/form-data`**: a part
 named `config` (JSON or XML, selected by that part's `Content-Type`) plus a part named
-`model` (the model file).
+`model` (the model file). A `coating` submit may add a third part named `color` carrying the
+authored colours (.obj with its .mtl, a coloured .ply, or - where the optional cgltf dependency is
+installed - a coloured .glb/.gltf).
 
 ```sh
 curl -X POST http://127.0.0.1:8080/api/jobs/fdm \
      -F 'config=@fdm.json;type=application/json' \
      -F 'model=@cube.stl'
 # 202 + Location: /api/jobs/job-7
+
+curl -X POST http://127.0.0.1:8080/api/jobs/coating \
+     -F 'config=@coating.json;type=application/json' \
+     -F 'model=@part.stl' \
+     -F 'color=@part.obj'
 ```
 
 Server-side order of operations:
@@ -315,13 +333,24 @@ Server-side order of operations:
    `model_path` (plus `model_name` when the struct declares it). The strings are copied
    into the `StringArena`, the same ownership model as `DeserializeConfig` — **never
    malloc'ed**.
-3. Register it in the upload pool and submit the job; the entry stays `in_use` until the
-   worker is done with it and is never reclaimed meanwhile.
+3. A `color` part is stored in the **same** per-job directory and reflected into
+   `color_source_path`; only `coating` declares that field, so any other kind answers 400.
+4. Register both files in the upload pool and submit the job; the entries stay `in_use`
+   until the worker is done with them and are never reclaimed meanwhile.
 
-Failure paths: `400` (missing `config`/`model` part, unparsable config, or a kind without
-`model_path` — e.g. `filetransfer`), `413` (model larger than `max_file_mb`), `429` (job
-queue full), `503` (`[upload] dir` not configured, or the pool is full). Every failure
-removes the file that was just written.
+Failure paths: `400` (missing `config`/`model` part, unparsable config, a kind without
+`model_path` — e.g. `filetransfer` — or a `color` part on a kind that cannot hold it), `413`
+(model or colour file larger than `max_file_mb`), `429` (job queue full), `503` (`[upload] dir`
+not configured, or the pool is full — note that a coating submit with colours occupies two pool
+slots), `500` (the file could not be written). Every failure removes the files that were just
+written.
+
+> An upload binds `model_path`, plus `color_source_path` for the optional `color` part of a coating
+> submit (reflection matches by name). `machine` therefore
+> reserves the upload landing spot for the **target CAD/mesh**; the measured point cloud cannot ride
+> along in the multipart body — publish it with `HsBaPublishModel` and reference it through
+> `scan_name`, or hand the server a reachable `scan_path`. With neither supplied `machine` grinds
+> only the nominal allowance and does not fail.
 
 ### Pool and retention policy
 
@@ -364,8 +393,12 @@ file named by `export_path`.
 The kinds differ in what they write but share one reporting path: `fdm` writes G-code text,
 `sla`/`sls`/`slm`/`lom`/`tdp` write a zip package (reported as `export_path`), `waam` writes a robot
 path as text, and `custom` writes whatever its script chooses, reporting it through
-`HsBa.setOutputPath`. SLS, SLM, LOM and 3DP have no built-in exporter and therefore require
-`export_lua_script`, and Custom requires `pipeline_lua_script` or `pipeline_lua_source` to run at
+`HsBa.setOutputPath`. `machine` writes the numeric-control program as text (its result field is
+called `output_path`; there is no `export_path`), and `coating` writes the robot program as text
+while its per-level mask images land in the `<stem>_masks/` directory beside it (reported as
+`mask_dir`, not served by the download endpoint). SLS, SLM, LOM and 3DP have no built-in exporter,
+so they require `export_lua_script`, and Custom requires `pipeline_lua_script` or
+`pipeline_lua_source` to run at
 all: without one the job ends `failed` and `output_path` stays empty, so the server never reports a
 file it did not write. A Custom script's own file is reachable only through `output_path`, because
 its result endpoint is taken by the return value.
@@ -373,7 +406,7 @@ its result endpoint is taken by the return value.
 The file branch puts only the last component of `output_path` into `Content-Disposition` — never the
 server-side directory — and falls back to the job id when that name contains a quote, a backslash or
 a control character; the inline-text branch sends no such header. The web console applies the same
-rule to pick the save name (adding the extension the kind writes — `.gcode`, `.zip`, `.txt` — when no
+rule to pick the save name (adding the extension the kind writes — `.gcode`, `.zip`, `.txt`, `.nc` — when no
 header arrived) and adds a **Preview** panel: a text result is rendered up to the first 64 KiB
 together with the whole file's byte and line counts, while a binary result is described by name and
 size only. This contract is covered by `tests/RestApi/endpoint_http_test.cpp` (the production route
@@ -426,7 +459,9 @@ node server.js --rest-url http://127.0.0.1:8080 --token "$HSBA_REST_AUTH_TOKEN"
 ```
 
 Because the proxy calls the API like any other client, the server behaves exactly as documented
-above — nothing here changes the endpoint, format, upload or authorization contracts.
+above — nothing here changes the endpoint, format, upload or authorization contracts. The console's
+Slicing panel offers a `Colour file` input next to the model file, fillable only while `coating` is
+selected, which is the third multipart part described above.
 
 ## Slicing flow
 
@@ -459,6 +494,34 @@ referenced by a job (upload delete), `413` model larger than `[upload] max_file_
 queue full, `503` ParamStore not configured / model upload disabled / upload pool full.
 `DELETE /api/jobs/{id}` and `DELETE /api/uploads/{id}` return `204` on success; `POST
 /api/jobs/{id}/cancel` returns `202` (the run is still unwinding, not already stopped).
+
+## Text CSG is compiled out
+
+A custom pipeline can describe its geometry as text instead of pointing at a model file:
+`HsBa.buildCsgModel(name, script)` feeds that text to OpenCASCADE's DRAW Test Harness, which is a
+full Tcl interpreter running inside this process. Nothing about it is sandboxed — `exec`, `open`,
+`source` and `file` are all reachable, so one request body is equivalent to a shell invocation on
+the server, and a script that trips an OCCT fault ends the whole process rather than the one job.
+A service that answers requests from the network must not offer that, so a REST-enabled build
+starts from `HSBA_ENABLE_TEXT_CSG=OFF` (which is what `AUTO` resolves to) and the feature is not
+compiled in at all:
+
+- `GET /api/health` answers `"text_csg": false`, so a client can hide the feature instead of
+  filing a job it knows will fail.
+- `HsBa.buildCsgModel` raises a catchable Lua error naming the DRAW Test Harness; the job fails
+  with that reason and no output path is published.
+- `HsBaTextCsgAvailable()` returns `0` and `HsBaBuildCsgModel()` refuses with a reason, so a host
+  over the C ABI sees the same answer as the HTTP layer.
+
+Nothing else changes: model files, the other pipelines, and every other part of a Lua script still
+work. Note what is *not* implied — `pipeline_lua_source` is still an unrestricted Lua interpreter
+with `luaL_openlibs` (so `os.execute` is available), and `pipeline_lua_script` is still a path the
+server reads. Turning text CSG off removes the Tcl evaluation surface, it does not make the custom
+endpoint safe against a script of its own choosing.
+
+To restore the feature in a deployment build, configure with `-DHSBA_ENABLE_TEXT_CSG=ON` (and keep
+the `text-csg` vcpkg manifest feature installed, which provides `opencascade[tcl]`). The
+configuration then prints a warning saying what was accepted.
 
 ## Security note
 

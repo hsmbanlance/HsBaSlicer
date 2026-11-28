@@ -26,7 +26,7 @@ Lua scripts in HsBaSlicer fall into two categories by purpose:
 | **Custom Pipeline** | The script itself decides the full stage order (load → slice → support → fill → path → write) | C++ calls `run_pipeline` (or the name given by the `pipeline_entry` global) | The global `HsBa` operation table + context globals |
 | **Built-in stage hook** | Replace only the algorithm of one stage (support / fill / floor / export) of a built-in pipeline; the stage order stays fixed in C++ | The corresponding built-in pipeline loads the script and calls the agreed function | A few stage-specific globals + shared libraries |
 
-Both environments register the [shared libraries](#b-shared-libraries-available-in-every-environment) (`PolygonOperations`, `Support`, `PolygonFill`, `PathOptimize`, `Cipher`, `Zipper`, database adapters, etc.). The only difference is that the `HsBa` operation table exists **exclusively in the custom-pipeline environment**.
+Both environments register the [shared libraries](#b-shared-libraries-available-in-every-environment) (`PolygonOperations`, `Support`, `PolygonFill`, `PathOptimize`, `Cipher`, `Zipper`, database adapters, etc.). The only difference is that the `HsBa` operation table exists **exclusively in the custom-pipeline environment**. The script entries of the two post-processing pipelines (MACHINE / COATING) belong to the second category; see [C.5](#c5-post-processing-pipelines-subtractive-and-coating).
 
 ---
 
@@ -106,9 +106,9 @@ HsBa.slice("bracket", 1.5)
 - Registered geometry commands: primitives `box`/`wedge`/`pcylinder`/`pcone`/`psphere`/`ptorus`; transforms `ttranslate`/`trotate`/`tscale`/`tmirror`/`tcopy`/`reset`; bank utilities `compound`/`explode`/`orientation`/`nbshapes`/`checkshape`/`vprops` (line and surface properties are `lprops`/`sprops`); booleans `bcut`/`bfuse`/`bcommon`/`bsection` and the `bop*` family.
 - The model is the DRAW variable named by `shapeName`, `result` by default; it must hold a shape when the script ends, otherwise a `NotFoundError` is raised. Each call is isolated: the shape objects a call adds are unbound when it returns (DRAW hangs shapes on Tcl variables, so unsetting one releases the geometry). A script therefore cannot read an intermediate shape left by another call, and calling with fresh names does not grow memory without bound. Plain scalar variables created with `set` are not reclaimed and may still be visible across calls, so reuse names rather than inventing a new one per call.
 - Boolean commands produce a compound; run `explode` in the script when a single solid is required.
-- Requires OpenCASCADE built with its Draw module (vcpkg feature `opencascade[tcl]`). When it is missing, the CMake configuration fails outright (`HSBA_REQUIRE_TEXT_CSG`, ON by default); set it to OFF to build without text CSG on purpose, and the call then raises `NotSupportedError`.
-- `samples/Custom/scripts/my_csg_pipeline.lua` is a runnable pipeline of this shape: it takes its CSG text from `machine.csg_script` (falling back to the bracket it carries), so a caller only has to inject the geometry description through `pipeline_lua_source`. `POST /api/jobs/custom` is used exactly that way, without a model file, in the “builds models from text CSG” cases of `webui/test/e2e.test.js`.
-- **Scripts are not sandboxed**: the selection above only limits the geometry vocabulary, the interpreter itself is a full Tcl one. The Tcl built-ins `exec`/`open`/`source`/`file` and the DRAW commands `readbrep`/`binsave`/`binrestore` are all reachable, so a script is equivalent to a local shell invocation. Only evaluate trusted scripts; the Lua environment is equally open (`luaL_openlibs`, so `os.execute` is available), and both sit at the same trust level.
+- Requires OpenCASCADE built with its Draw module (vcpkg feature `opencascade[tcl]`). When it is missing, the CMake configuration fails outright (`HSBA_REQUIRE_TEXT_CSG`, ON by default); set it to OFF to build without text CSG on purpose, and the call then raises `NotSupportedError`. A build with `HSBA_BUILD_REST_API=ON` also resolves `HSBA_ENABLE_TEXT_CSG=AUTO` to OFF, which leaves the bridge out even when the package does provide Draw: the server binary has no Tcl interpreter at all and the binding only raises. Pass `-DHSBA_ENABLE_TEXT_CSG=ON` to name the exception.
+- `samples/Custom/scripts/my_csg_pipeline.lua` is a runnable pipeline of this shape: it takes its CSG text from `machine.csg_script` (falling back to the bracket it carries), so a caller only has to inject the geometry description through `pipeline_lua_source`. `POST /api/jobs/custom` is used exactly that way, without a model file, in the “builds models from text CSG” cases of `webui/test/e2e.test.js` — those cases run against a server built with text CSG kept, and report as skipped otherwise (`GET /api/health` answers the `text_csg` bit the suite reads).
+- **Scripts are not sandboxed**: the selection above only limits the geometry vocabulary, the interpreter itself is a full Tcl one. The Tcl built-ins `exec`/`open`/`source`/`file` and the DRAW commands `readbrep`/`binsave`/`binrestore` are all reachable, so a script is equivalent to a local shell invocation. Only evaluate trusted scripts; the Lua environment is equally open (`luaL_openlibs`, so `os.execute` is available), and both sit at the same trust level. That is precisely why a network-facing build leaves the Tcl half out — a request body is not a trusted script.
 
 ### A.4 Slicing
 
@@ -295,6 +295,21 @@ Export scripts run at the packaging stage, injecting:
 
 > **Common pitfall**: returning a wrong value type from an export script (e.g. an unexpected structure) causes the zip file to be overwritten or written empty. Always return `{ success=..., export_path=... }`, and keep object method-name casing consistent with the C++ bindings.
 
+### C.5 Post-processing pipelines (subtractive and coating)
+
+Each post-processing pipeline has one script entry, but the two **deliver the script differently**: one takes inline source text, the other a script file path.
+
+| Entry | Config field | Delivery | Executor | Injected globals |
+|-------|--------------|----------|----------|------------------|
+| Tool-path post-process | `HsBaMachinePipelineConfig_t.post_process_lua_script` | **Inline script source text** | `PointsPath::ToString(script, {})` | `points` (each entry: `type` / `p1` / `center` / `velocity` / `extrusion`), `startPoint` (`x` / `y` / `z`), `units` (`"mm"` / `"inch"`) |
+| Coating export | `HsBaCoatingPipelineConfig_t.export_lua_script` | **Script file path** | `RobotPath::Save(out, scriptFile, "export_coating")` | `funcName` (always `"export_coating"`), `points` (each entry: `end` / `middle` / `velocity` / `type`) |
+
+- The `type` text comes from each path's own enumeration: `G0` / `G1` / `G2` / `G3` / `G17`… for `PointsPath` (the subtractive writer emits only `G0` travels and `G1` cuts, with `extrusion` always 0), and `MoveJ` / `MoveL` / `MoveC` for `RobotPath`.
+- How the program text is read back is fixed: **a string returned by the chunk wins**, otherwise the global `result` is read; if neither is a string the result is empty. What an empty result means depends on the pipeline: MACHINE reports `the post-process Lua script returned no program text` and **does not write an empty file**, whereas COATING reports no error and writes the empty text out.
+- File scripts follow the SLS / WAAM convention: define `function export_coating() ... end` and **end the file with `return export_coating()`** — `RobotPath::Save` only runs the chunk, it never calls `funcName` for you.
+- The coating side exposes no first-layer or unit globals: heights and velocities are already computed in C++ from `spray_pitch` / `spray_standoff` / `travel_velocity` / `spray_velocity`, so the script only maps points to text.
+- Both environments can use the [shared libraries](#b-shared-libraries-available-in-every-environment); the `HsBa` operation table is **not available** (these are not custom pipelines).
+
 ---
 
 ## Pipeline availability matrix
@@ -311,6 +326,7 @@ Export scripts run at the packaging stage, injecting:
 | `Zipper` / `Bit7zZipper` | ✅ | ✅ (export stage) |
 | `SQLiteAdapter` / `MySQLAdapter` / `PostgreSQLAdapter` | ✅ | ✅ (export stage) |
 | `ParamStore` | ✅ | ✅ (export stage) |
+| Post-processing path-script globals (`points` / `startPoint` / `units` / `funcName`) | ❌ | ✅ (only the MACHINE / COATING script entries, see [C.5](#c5-post-processing-pipelines-subtractive-and-coating)) |
 
 > `MySQLAdapter`, `PostgreSQLAdapter`, and `Bit7zZipper` are registered only when `HSBA_USE_MYSQL`, `HSBA_USE_PGSQL`, and `HSBA_USE_BIT7Z` are enabled respectively.
 

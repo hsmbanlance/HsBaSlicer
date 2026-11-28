@@ -26,7 +26,7 @@ HsBaSlicer 中的 Lua 脚本按用途分为两类：
 | **自定义流水线（Custom Pipeline）** | 由脚本自行决定「加载→切片→支撑→填充→路径→写文件」的全部阶段与顺序 | C++ 侧调用 `run_pipeline`（或 `pipeline_entry` 指定的入口名） | 全局 `HsBa` 算子表 + 上下文全局变量 |
 | **内置流水线阶段替换（Stage Hook）** | 仅替换内置流水线中某个阶段（支撑/填充/地板/导出）的算法，阶段顺序仍由 C++ 固定 | 由对应内置流水线在阶段处加载脚本并调用约定的函数 | 该阶段注入的少量全局变量 + 通用共享库 |
 
-两类环境都会注册 [通用共享库](#b-通用共享库所有环境均可用)（`PolygonOperations`、`Support`、`PolygonFill`、`PathOptimize`、`Cipher`、`Zipper`、数据库适配器等）。区别仅在于 `HsBa` 算子表**只在自定义流水线环境**中存在。
+两类环境都会注册 [通用共享库](#b-通用共享库所有环境均可用)（`PolygonOperations`、`Support`、`PolygonFill`、`PathOptimize`、`Cipher`、`Zipper`、数据库适配器等）。区别仅在于 `HsBa` 算子表**只在自定义流水线环境**中存在。两条后处理流水线（MACHINE / COATING）的脚本入口属于第二类，见 [C.5](#c5-后处理流水线切削磨与涂层)。
 
 ---
 
@@ -106,9 +106,9 @@ HsBa.slice("bracket", 1.5)
 - 已注册的几何命令：图元 `box`/`wedge`/`pcylinder`/`pcone`/`psphere`/`ptorus`；变换 `ttranslate`/`trotate`/`tscale`/`tmirror`/`tcopy`/`reset`；仓库工具 `compound`/`explode`/`orientation`/`nbshapes`/`checkshape`/`vprops`（线、面属性另为 `lprops`/`sprops`）；布尔 `bcut`/`bfuse`/`bcommon`/`bsection` 及 `bop*` 系列。
 - 返回值取回 `shapeName` 指定的 DRAW 变量，缺省为 `result`；脚本结束时该变量必须已绑定 shape，否则报 `NotFoundError`。每次调用都是隔离的：本次调用新建的形状对象在返回时解绑（DRAW 把几何挂在 Tcl 变量上，取消变量即释放几何），因此脚本不会读到上一次调用留下的中间形状，反复调用也不会让几何持续驻留。但脚本用 `set` 建立的普通标量变量不在回收范围内，仍可能跨调用可见，所以变量名应当复用而不是逐次递增。
 - 布尔命令的产物是 compound；需要单一实体时在脚本里 `explode`，或只取其一个子体。
-- 需要 OpenCASCADE 带 Draw 模块构建（vcpkg 特性 `opencascade[tcl]`）；缺少时 CMake 配置阶段即失败（`HSBA_REQUIRE_TEXT_CSG`，默认 ON），确实不要该能力时显式设为 OFF，此时调用报 `NotSupportedError`。
-- 可直接运行的完整流水线见 `samples/Custom/scripts/my_csg_pipeline.lua`：它把 `machine.csg_script` 当作 CSG 文本的来源（未提供时用脚本自带的支架），因此调用方只需通过 `pipeline_lua_source` 注入几何描述即可，REST 的 `POST /api/jobs/custom` 也是这样提交一个不含模型文件的作业的（端到端用例见 `webui/test/e2e.test.js` 的 “builds models from text CSG”）。
-- **脚本不受沙箱限制**：上面取舍的只是几何命令集，解释器本身是完整的 Tcl。`exec`/`open`/`source`/`file` 等 Tcl 内建命令，以及 `readbrep`/`binsave`/`binrestore` 这些能读写文件的 DRAW 命令全部可用，一段脚本等价于一次本机 shell 调用。只能执行可信来源的脚本；Lua 环境本身也是 `luaL_openlibs` 全开的（`os.execute` 直接可用），两者信任级别相同。
+- 需要 OpenCASCADE 带 Draw 模块构建（vcpkg 特性 `opencascade[tcl]`）；缺少时 CMake 配置阶段即失败（`HSBA_REQUIRE_TEXT_CSG`，默认 ON），确实不要该能力时显式设为 OFF，此时调用报 `NotSupportedError`。启用 `HSBA_BUILD_REST_API` 的构建同时将 `HSBA_ENABLE_TEXT_CSG=AUTO` 解为 OFF，这会把桥接从二进制中剔除（即使 OCCT 本身带 Draw 也一样）：服务进程根本没有 Tcl 解释器，该绑定只会报错。确实要保留时显式传 `-DHSBA_ENABLE_TEXT_CSG=ON`。
+- 可直接运行的完整流水线见 `samples/Custom/scripts/my_csg_pipeline.lua`：它把 `machine.csg_script` 当作 CSG 文本的来源（未提供时用脚本自带的支架），因此调用方只需通过 `pipeline_lua_source` 注入几何描述即可，REST 的 `POST /api/jobs/custom` 也是这样提交一个不含模型文件的作业的（端到端用例见 `webui/test/e2e.test.js` 的 “builds models from text CSG”）——这些用例只对保留了文本 CSG 的服务进程跑，否则按跳过上报（它们读的是 `GET /api/health` 里的 `text_csg` 能力位）。
+- **脚本不受沙箱限制**：上面取舍的只是几何命令集，解释器本身是完整的 Tcl。`exec`/`open`/`source`/`file` 等 Tcl 内建命令，以及 `readbrep`/`binsave`/`binrestore` 这些能读写文件的 DRAW 命令全部可用，一段脚本等价于一次本机 shell 调用。只能执行可信来源的脚本；Lua 环境本身也是 `luaL_openlibs` 全开的（`os.execute` 直接可用），两者信任级别相同。这也正是面对网络的构建要把 Tcl 这一半剔掉的原因——请求体不是可信脚本。
 
 ### A.4 切片
 
@@ -294,6 +294,21 @@ db:Delete("table", "where...")
 
 > **常见陷阱**：导出脚本返回值类型错误（例如误返回非预期结构）会导致 zip 文件被覆盖或写空；请严格返回 `{ success=..., export_path=... }`，并保证内部对象方法名大小写与 C++ 绑定一致。
 
+### C.5 后处理流水线（切削磨与涂层）
+
+两条后处理流水线各有一个脚本入口，但**传入形态不同**：一个是内联源码文本，一个是脚本文件路径。
+
+| 入口 | 配置字段 | 传入形式 | 执行方 | 注入的全局变量 |
+|------|----------|----------|--------|----------------|
+| 刀路后处理 | `HsBaMachinePipelineConfig_t.post_process_lua_script` | **脚本源码文本**（内联） | `PointsPath::ToString(script, {})` | `points`（每项 `type` / `p1` / `center` / `velocity` / `extrusion`）、`startPoint`（`x` / `y` / `z`）、`units`（`"mm"` / `"inch"`） |
+| 涂层导出 | `HsBaCoatingPipelineConfig_t.export_lua_script` | **脚本文件路径** | `RobotPath::Save(out, scriptFile, "export_coating")` | `funcName`（恒为 `"export_coating"`）、`points`（每项 `end` / `middle` / `velocity` / `type`） |
+
+- `type` 文本来自各自的枚举：`PointsPath` 为 `G0` / `G1` / `G2` / `G3` / `G17`…（切削磨只发 `G0` 快移与 `G1` 切削，`extrusion` 恒为 0），`RobotPath` 为 `MoveJ` / `MoveL` / `MoveC`。
+- 取回程序文本的优先级固定：**chunk 直接 `return` 一个字符串**优先，其次读全局 `result`；两者都不是字符串则视为空串。空串的处置随流水线而定：MACHINE 报 `the post-process Lua script returned no program text` 且**不写空文件**，COATING 不报错，会把空文本直接落盘。
+- 文件脚本的约定写法与 SLS / WAAM 一致：先 `function export_coating() ... end`，**末尾 `return export_coating()`**——`RobotPath::Save` 只执行 chunk，不会自动调用 `funcName`。
+- 涂层侧没有首层 / 单位类全局变量：高度与速度已在 C++ 层按 `spray_pitch` / `spray_standoff` / `travel_velocity` / `spray_velocity` 算好，脚本只做文本映射。
+- 两个环境都可用 [通用共享库](#b-通用共享库所有环境均可用)；`HsBa` 算子表**不可用**（这不是 Custom 流水线）。
+
 ---
 
 ## 流水线可用性矩阵
@@ -310,6 +325,7 @@ db:Delete("table", "where...")
 | `Zipper` / `Bit7zZipper` | ✅ | ✅（导出阶段） |
 | `SQLiteAdapter` / `MySQLAdapter` / `PostgreSQLAdapter` | ✅ | ✅（导出阶段） |
 | `ParamStore` | ✅ | ✅（导出阶段） |
+| 后处理路径脚本全局（`points` / `startPoint` / `units` / `funcName`） | ❌ | ✅（仅 MACHINE / COATING 的脚本入口，见 [C.5](#c5-后处理流水线切削磨与涂层)） |
 
 > `MySQLAdapter`、`PostgreSQLAdapter`、`Bit7zZipper` 分别在启用 `HSBA_USE_MYSQL`、`HSBA_USE_PGSQL`、`HSBA_USE_BIT7Z` 时注册。
 
