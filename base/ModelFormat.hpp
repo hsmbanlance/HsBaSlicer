@@ -40,6 +40,10 @@ inline const char* ToString(ModelFormat format)
         return "ASCIISTL";
     case ModelFormat::OFF:
         return "OFF";
+    case ModelFormat::GLTF:
+        return "GLTF";
+    case ModelFormat::GLB:
+        return "GLB";
     case ModelFormat::VRML:
         return "VRML";
     case ModelFormat::STEP:

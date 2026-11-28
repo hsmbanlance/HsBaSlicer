@@ -45,6 +45,7 @@
     "boost-pfr",
     "boost-graph",
     "clipper2",
+    "cgltf",
     {
       "name": "libjpeg-turbo",
       "features": [

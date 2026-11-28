@@ -366,6 +366,21 @@ endif()
 add_compile_definitions(USE_IGL)
 message("Use igl as mesh kernel.")
 
+# glTF colour source (cgltf, MIT, no dependencies): a declared manifest dependency, but probed
+# quietly because the coating pipeline is the only consumer and a build without it simply keeps
+# the .obj/.ply colour formats instead of failing to configure. The port installs headers only and
+# ships no config package, so the include directory is probed directly.
+find_path(CGLTF_INCLUDE_DIRS "cgltf.h")
+include(FindPackageHandleStandardArgs)
+find_package_handle_standard_args(cgltf REQUIRED_VARS CGLTF_INCLUDE_DIRS)
+mark_as_advanced(CGLTF_INCLUDE_DIRS)
+if(cgltf_FOUND)
+  add_compile_definitions(USE_GLTF)
+  message("Use cgltf as glTF colour source reader.")
+else()
+  message("cgltf not found: .glb/.gltf colour sources are not available in this build.")
+endif()
+
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
   add_compile_definitions(DISABLE_BOOLEAN_OPERATIONS)
   message("Disable boolean operations in Debug configuration for CGAL and IGL.")

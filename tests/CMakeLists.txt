@@ -374,6 +374,7 @@ set(ALL_TEST_TARGETS
   layers_path_test
   images_path_test
   igl_model_test
+  colored_mesh_test
   full_topo_model_test
   polygon_fill_test
   spiral_path_test
@@ -822,6 +823,22 @@ endif()
 if(HSBA_RUN_TESTS_AFTER_BUILD)
   add_custom_command(TARGET igl_model_test POST_BUILD
     COMMAND ${CMAKE_CTEST_COMMAND} -V -R igl_model_test
+  )
+endif()
+
+# per-face colour carrier of the coating pipeline (obj+mtl / ply channels, slab coverage)
+add_executable(colored_mesh_test Models/colored_mesh_test.cpp)
+
+target_link_libraries(colored_mesh_test PRIVATE Boost::unit_test_framework HsBaSlicerMesh Eigen3::Eigen)
+
+target_compile_definitions(colored_mesh_test PRIVATE BOOST_TEST_DYN_LINK)
+
+enable_testing()
+add_test(NAME colored_mesh_test COMMAND $<TARGET_FILE:colored_mesh_test>)
+
+if(HSBA_RUN_TESTS_AFTER_BUILD)
+  add_custom_command(TARGET colored_mesh_test POST_BUILD
+    COMMAND ${CMAKE_CTEST_COMMAND} -V -R colored_mesh_test
   )
 endif()
 

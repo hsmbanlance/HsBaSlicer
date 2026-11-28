@@ -151,6 +151,7 @@ if (Test-Path $vcpkgJsonPath) {
             "boost-uuid" = @{ license = "BSL-1.0"; homepage = "https://www.boost.org/" }
             "boost-pfr" = @{ license = "BSL-1.0"; homepage = "https://www.boost.org/" }
             "cgal" = @{ license = "GPL-3.0-or-later"; homepage = "https://www.cgal.org/" }
+            "cgltf" = @{ license = "MIT"; homepage = "https://github.com/jkuhlmann/cgltf" }
             "clipper2" = @{ license = "BSL-1.0"; homepage = "https://github.com/AngusJohnson/Clipper2" }
             "cpp-httplib" = @{ license = "MIT"; homepage = "https://github.com/yhirose/cpp-httplib" }
             "libjpeg-turbo" = @{ license = "IJG"; homepage = "https://libjpeg-turbo.org/" }

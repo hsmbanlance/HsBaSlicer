@@ -2,6 +2,8 @@
 add_library(HsBaSlicerMesh STATIC
 	IglModel.hpp
     IglModel.cpp
+    ColoredMesh.hpp
+    ColoredMesh.cpp
     FullTopoModel.hpp
     FullTopoModel.cpp)
 
@@ -28,6 +30,8 @@ else()
 add_library(HsBaSlicerMesh STATIC
 	IglModel.hpp
     IglModel.cpp
+    ColoredMesh.hpp
+    ColoredMesh.cpp
     FullTopoModel.hpp
     FullTopoModel.cpp)
 
@@ -39,4 +43,10 @@ target_link_libraries(HsBaSlicerMesh PUBLIC
     HsBaSlicer2D
     ${LUA_LIBRARIES}
 )
+endif()
+
+# cgltf is a header-only dependency, there is no imported target to link, only the include
+# directory has to reach ColoredMesh.cpp where CGLTF_IMPLEMENTATION is defined.
+if(cgltf_FOUND)
+  target_include_directories(HsBaSlicerMesh PRIVATE ${CGLTF_INCLUDE_DIRS})
 endif()
