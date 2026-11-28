@@ -98,4 +98,26 @@ bool BindUploadedModel(Utils::TypeInfo* cfgTi, void* cfg, const std::string& ser
     return has_model_path;
 }
 
+bool BindUploadedColorSource(Utils::TypeInfo* cfgTi, void* cfg, const std::string& server_path, StringArena& arena)
+{
+    if (!cfgTi || !cfg)
+    {
+        return false;
+    }
+
+    for (const auto& [name, field] : cfgTi->fields)
+    {
+        if (field.first != Utils::GetTypeInfo<const char*>())
+        {
+            continue;
+        }
+        if (name == "color_source_path")
+        {
+            StoreString(server_path, static_cast<char*>(cfg) + field.second, arena);
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace HsBa::Slicer::RestApi

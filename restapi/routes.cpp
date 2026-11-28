@@ -383,7 +383,8 @@ void HandleDefaultConfig(const Request& req, Response& res, const Ctx& ctx, cons
 // One request carries both halves of a slicing job: a "config" part (JSON/XML) and a
 // "model" part (the mesh/brep file). The file is stored under upload_dir/<job-id>/ and
 // its path is injected into the config's reflected model_path field, so the pipeline
-// sees exactly what a locally-launched run would.
+// sees exactly what a locally-launched run would. Coating jobs may add a third "color"
+// part holding the authored colours, injected into color_source_path the same way.
 void SubmitMultipartJob(const Request& req, Response& res, Ctx& ctx, HsBaPipelineKind kind, DataFormat outfmt)
 {
     if (!ctx.uploads.Enabled())
@@ -408,6 +409,15 @@ void SubmitMultipartJob(const Request& req, Response& res, Ctx& ctx, HsBaPipelin
     if (static_cast<long long>(model_part->content.size()) > max_file_bytes)
     {
         ReplyError(res, 413, "model file too large", "exceeds [upload] max_file_mb", outfmt);
+        return;
+    }
+    // The colour file is optional and only meaningful for COATING; the kind check happens once the
+    // config has been deserialized, because that is where the reflected field list says whether the
+    // struct can hold it at all.
+    const std::optional<MultipartPart> color_part = FindPart(req, "color");
+    if (color_part && static_cast<long long>(color_part->content.size()) > max_file_bytes)
+    {
+        ReplyError(res, 413, "colour file too large", "exceeds [upload] max_file_mb", outfmt);
         return;
     }
 
@@ -445,23 +455,59 @@ void SubmitMultipartJob(const Request& req, Response& res, Ctx& ctx, HsBaPipelin
     void* config = CreateDefaultConfig(kind);
     StringArena arena;
     bool bound = false;
+    bool color_bound = true;
+
+    // The colour file goes into the same per-job directory as its own pool entry: every job-id lookup
+    // in UploadStore walks all matching entries, so one job owning two retained files is a shape the
+    // pool already produces when it re-scans the directory after a restart.
+    std::string color_path;
+    std::string color_id;
+    if (color_part)
+    {
+        const std::string color_name = SanitizeUploadName(color_part->filename);
+        color_path = RenderUploadPath(ctx.cfg.upload_dir, job_id, color_name);
+        const long long color_bytes = static_cast<long long>(color_part->content.size());
+        const bool wrote = WriteWholeFile(color_path, color_part->content);
+        color_id = wrote ? ctx.uploads.Adopt(job_id, color_part->filename, color_name, color_path, color_bytes)
+                         : std::string();
+        if (color_id.empty())
+        {
+            // Dropping the model entry takes the now-empty per-job directory with it, so a half
+            // accepted submission leaves nothing behind.
+            std::filesystem::remove(std::filesystem::u8path(color_path), ec);
+            ctx.uploads.Remove(upload_id);
+            ReplyError(res, wrote ? 503 : 500, "could not store colour file", BaseFileName(color_path), outfmt);
+            return;
+        }
+    }
+
     try
     {
         DeserializeConfig(ConfigTypeInfo(kind), config_part->content, infmt, config, arena);
         bound = BindUploadedModel(ConfigTypeInfo(kind), config, path, model_part->filename, arena);
+        color_bound = !color_part || BindUploadedColorSource(ConfigTypeInfo(kind), config, color_path, arena);
     }
     catch (const std::exception& e)
     {
         DestroyConfig(kind, config);
         ctx.uploads.Remove(upload_id);
+        if (!color_id.empty())
+        {
+            ctx.uploads.Remove(color_id);
+        }
         ReplyError(res, 400, "invalid config body", e.what(), outfmt);
         return;
     }
-    if (!bound)
+    if (!bound || !color_bound)
     {
         DestroyConfig(kind, config);
         ctx.uploads.Remove(upload_id);
-        ReplyError(res, 400, "pipeline kind accepts no model file", std::string(KindName(kind)), outfmt);
+        if (!color_id.empty())
+        {
+            ctx.uploads.Remove(color_id);
+        }
+        ReplyError(res, 400, bound ? "pipeline kind accepts no colour file" : "pipeline kind accepts no model file",
+                   std::string(KindName(kind)), outfmt);
         return;
     }
 
@@ -483,6 +529,10 @@ void SubmitMultipartJob(const Request& req, Response& res, Ctx& ctx, HsBaPipelin
         // Queue full: the job never got enqueued, so release the pin before discarding the upload.
         ctx.uploads.ReleaseByJob(job_id);
         ctx.uploads.Remove(upload_id);
+        if (!color_id.empty())
+        {
+            ctx.uploads.Remove(color_id);  // removes its file, then collapses the freed job directory
+        }
         ReplyError(res, 429, "job queue full", "max_jobs reached", outfmt);
         return;
     }

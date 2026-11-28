@@ -62,6 +62,21 @@ std::string RenderUploadPath(const std::string& upload_dir, const std::string& j
 bool BindUploadedModel(Utils::TypeInfo* cfgTi, void* cfg, const std::string& server_path,
                        const std::string& display_name, StringArena& arena);
 
+/**
+ * @brief Write the server-side colour-source path into the config's reflected color_source_path field.
+ *
+ * The optional second multipart file of a coating submission carries the authored colours of the part.
+ * Only the COATING kind declares the field, so the caller can use the return value to reject a colour
+ * file sent to another kind. Same arena ownership rule as BindUploadedModel.
+ *
+ * @param cfgTi       Reflective TypeInfo* of the config struct.
+ * @param cfg         Pointer to the config struct memory.
+ * @param server_path Where the uploaded colour file was stored.
+ * @param arena       Backing storage; must outlive every use of @p cfg.
+ * @return false when the struct has no color_source_path field (every kind except coating).
+ */
+bool BindUploadedColorSource(Utils::TypeInfo* cfgTi, void* cfg, const std::string& server_path, StringArena& arena);
+
 }  // namespace HsBa::Slicer::RestApi
 
 #endif  // HSBA_SLICER_RESTAPI_UPLOAD_BRIDGE_HPP

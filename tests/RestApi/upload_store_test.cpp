@@ -160,6 +160,74 @@ BOOST_AUTO_TEST_CASE(bind_uploaded_model_rejects_kind_without_model_path)
     DestroyConfig(HSBA_PIPELINE_FILETRANSFER, cfg);
 }
 
+// Both post-processing kinds carry the target geometry in model_path, so an uploaded file binds
+// there rather than being refused: without the scan the machine still plans a nominal band and the
+// coating still builds a program, which is what makes a one-file submit usable.
+BOOST_AUTO_TEST_CASE(bind_uploaded_model_sets_post_processing_path)
+{
+    const std::vector<std::pair<HsBaPipelineKind, const char*>> cases = {
+        {HSBA_PIPELINE_MACHINE, "machine"}, {HSBA_PIPELINE_COATING, "coating"},
+    };
+    for (const auto& [kind, name] : cases)
+    {
+        void* cfg = CreateDefaultConfig(kind);
+        BOOST_REQUIRE_MESSAGE(cfg != nullptr, name);
+        StringArena arena;
+        BOOST_CHECK_MESSAGE(BindUploadedModel(ConfigTypeInfo(kind), cfg, "/srv/uploads/job-3/part.stl", "part.stl", arena), name);
+
+        const char* bound = kind == HSBA_PIPELINE_MACHINE
+                                ? static_cast<const HsBaMachinePipelineConfig_t*>(cfg)->model_path
+                                : static_cast<const HsBaCoatingPipelineConfig_t*>(cfg)->model_path;
+        BOOST_REQUIRE_MESSAGE(bound != nullptr, name);
+        BOOST_CHECK_EQUAL(std::string(bound), "/srv/uploads/job-3/part.stl");
+        // BindUploadedModel fills both name slots like it does for every other kind: the server-side
+        // path into model_path and the display name into model_name. Neither kernel can be misled by
+        // that, because a pool lookup on a name nobody published misses and the file path is used.
+        const char* pooled = kind == HSBA_PIPELINE_MACHINE
+                                 ? static_cast<const HsBaMachinePipelineConfig_t*>(cfg)->model_name
+                                 : static_cast<const HsBaCoatingPipelineConfig_t*>(cfg)->model_name;
+        BOOST_REQUIRE_MESSAGE(pooled != nullptr, name);
+        BOOST_CHECK_EQUAL(std::string(pooled), "part.stl");
+        // Everything else keeps its default: the scan inputs and the zone table are not the upload's.
+        BOOST_CHECK(kind == HSBA_PIPELINE_MACHINE
+                        ? static_cast<const HsBaMachinePipelineConfig_t*>(cfg)->scan_path == nullptr &&
+                              static_cast<const HsBaMachinePipelineConfig_t*>(cfg)->scan_name == nullptr
+                        : static_cast<const HsBaCoatingPipelineConfig_t*>(cfg)->zones_json == nullptr);
+        DestroyConfig(kind, cfg);
+    }
+}
+
+// The colour file is a coating-only concept: it binds to color_source_path, and every kind that has no
+// such field has to refuse it, so a "color" part on an FDM submit is a 400 rather than an upload that
+// quietly goes nowhere.
+BOOST_AUTO_TEST_CASE(bind_uploaded_color_source_only_coating_accepts)
+{
+    void* cfg = CreateDefaultConfig(HSBA_PIPELINE_COATING);
+    BOOST_REQUIRE(cfg != nullptr);
+    StringArena arena;
+    BOOST_CHECK(BindUploadedColorSource(ConfigTypeInfo(HSBA_PIPELINE_COATING), cfg, "/srv/uploads/job-1/box.obj",
+                                        arena));
+
+    const auto* coating = static_cast<const HsBaCoatingPipelineConfig_t*>(cfg);
+    BOOST_REQUIRE(coating->color_source_path != nullptr);
+    BOOST_CHECK_EQUAL(std::string(coating->color_source_path), "/srv/uploads/job-1/box.obj");
+    // The colour part must not displace anything else: the model slots are the upload's own business.
+    BOOST_CHECK(coating->model_path == nullptr);
+    BOOST_CHECK(coating->model_name == nullptr);
+    BOOST_CHECK(coating->zones_json == nullptr);
+    DestroyConfig(HSBA_PIPELINE_COATING, cfg);
+
+    for (const HsBaPipelineKind kind : {HSBA_PIPELINE_FDM, HSBA_PIPELINE_MACHINE, HSBA_PIPELINE_FILETRANSFER})
+    {
+        void* other = CreateDefaultConfig(kind);
+        BOOST_REQUIRE(other != nullptr);
+        StringArena other_arena;
+        BOOST_CHECK(!BindUploadedColorSource(ConfigTypeInfo(kind), other, "/srv/uploads/job-2/box.obj", other_arena));
+        BOOST_CHECK(other_arena.empty());
+        DestroyConfig(kind, other);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE(restapi_upload_store)
@@ -312,6 +380,53 @@ BOOST_AUTO_TEST_CASE(release_by_job_unpins_a_queued_upload)
     // Freed from the in_use exemption, the entry is reclaimable again.
     BOOST_CHECK(store.Remove(id) == UploadRemoveResult::Removed);
     BOOST_CHECK(!Exists(info.path));
+}
+
+// A coating submit owns two files under one job id - the part and its colours - and the whole pool
+// vocabulary is job-scoped, so every state change has to reach both entries at once.
+BOOST_AUTO_TEST_CASE(one_job_pins_every_file_it_owns)
+{
+    TempDir dir("two_files");
+    UploadStore store(MakeOptions(dir.str(), 8, 3600, "ttl"));
+    const std::string model = AdoptFile(store, dir, "job-1", "cube.stl", "solid");
+    const std::string colour = AdoptFile(store, dir, "job-1", "cube.obj", "v 0 0 0\n");
+    BOOST_REQUIRE(!model.empty());
+    BOOST_REQUIRE(!colour.empty());
+    BOOST_CHECK_EQUAL(store.List("", 0, 0).size(), 2);
+
+    UploadInfo info;
+    BOOST_REQUIRE(store.Get(model, info));
+    const std::string model_path = info.path;
+    BOOST_REQUIRE(store.Get(colour, info));
+    const std::string colour_path = info.path;
+    BOOST_CHECK(std::filesystem::u8path(model_path).parent_path() == std::filesystem::u8path(colour_path).parent_path());
+
+    store.MarkInUse("job-1");
+    BOOST_REQUIRE(store.Get(model, info));
+    BOOST_CHECK_EQUAL(info.state, "in_use");
+    BOOST_REQUIRE(store.Get(colour, info));
+    BOOST_CHECK_EQUAL(info.state, "in_use");
+    // Both are exempt from the age clock while the job runs, so neither can be evicted mid-slice.
+    BOOST_CHECK_EQUAL(info.expires_at, 0);
+
+    store.MarkTerminal("job-1");
+    BOOST_REQUIRE(store.Get(model, info));
+    BOOST_CHECK_EQUAL(info.state, "terminal");
+    BOOST_REQUIRE(store.Get(colour, info));
+    BOOST_CHECK_EQUAL(info.state, "terminal");
+
+    store.Unlink("job-1");
+    BOOST_REQUIRE(store.Get(model, info));
+    BOOST_CHECK(info.job_id.empty());
+    BOOST_REQUIRE(store.Get(colour, info));
+    BOOST_CHECK(info.job_id.empty());
+    BOOST_CHECK(Exists(model_path));
+    BOOST_CHECK(Exists(colour_path));  // unlinking never deletes a file
+
+    BOOST_CHECK(store.Remove(model) == UploadRemoveResult::Removed);
+    BOOST_CHECK(store.Remove(colour) == UploadRemoveResult::Removed);
+    // The shared per-job directory collapses only once both files are gone.
+    BOOST_CHECK(!std::filesystem::exists(std::filesystem::u8path(model_path).parent_path()));
 }
 
 BOOST_AUTO_TEST_CASE(remove_deletes_the_file)

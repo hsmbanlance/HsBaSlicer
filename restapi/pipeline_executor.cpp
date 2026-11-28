@@ -15,9 +15,11 @@
 #include "config_bridge.hpp"
 
 #include "DllHsBaSlicer/custom_pipeline.h"
+#include "DllHsBaSlicer/coating_pipeline.h"
 #include "DllHsBaSlicer/fdm_pipeline.h"
 #include "DllHsBaSlicer/file_transfer_pipeline.h"
 #include "DllHsBaSlicer/lom_pipeline.h"
+#include "DllHsBaSlicer/machine_pipeline.h"
 #include "DllHsBaSlicer/pipeline_convert.h"
 #include "DllHsBaSlicer/sla_pipeline.h"
 #include "DllHsBaSlicer/slm_pipeline.h"
@@ -151,6 +153,14 @@ HSBA_DEFINE_KIND(FILETRANSFER, "filetransfer", HsBaFileTransferPipelineConfig_t,
                  HsBaCreateDefaultFileTransferConfig, HsBaRunFileTransferPipeline, HsBaFreeFileTransferPipelineResult,
                  (std::string()), (std::string()), 0, 1, HsBaFileTransferConfigFromProtoBytes,
                  HsBaFileTransferConfigToProtoBytes, HsBaFreeFileTransferConfigStrings)
+HSBA_DEFINE_KIND(MACHINE, "machine", HsBaMachinePipelineConfig_t, HsBaMachinePipelineResult_t,
+                 HsBaCreateDefaultMachineConfig, HsBaRunMachinePipeline, HsBaFreeMachinePipelineResult,
+                 SafeStr(r.output_path), (std::string()), r.total_layers, 0, HsBaMachineConfigFromProtoBytes,
+                 HsBaMachineConfigToProtoBytes, HsBaFreeMachineConfigStrings)
+HSBA_DEFINE_KIND(COATING, "coating", HsBaCoatingPipelineConfig_t, HsBaCoatingPipelineResult_t,
+                 HsBaCreateDefaultCoatingConfig, HsBaRunCoatingPipeline, HsBaFreeCoatingPipelineResult,
+                 SafeStr(r.output_path), (std::string()), r.total_layers, 0, HsBaCoatingConfigFromProtoBytes,
+                 HsBaCoatingConfigToProtoBytes, HsBaFreeCoatingConfigStrings)
 
 using TypeinfoFn = Utils::TypeInfo* (*)();
 using CreateFn = void* (*)();
@@ -194,6 +204,8 @@ static_assert(HSBA_PIPELINE_TDP == 5, "kind order drift");
 static_assert(HSBA_PIPELINE_WAAM == 6, "kind order drift");
 static_assert(HSBA_PIPELINE_CUSTOM == 7, "kind order drift");
 static_assert(HSBA_PIPELINE_FILETRANSFER == 8, "kind order drift");
+static_assert(HSBA_PIPELINE_MACHINE == 9, "kind order drift");
+static_assert(HSBA_PIPELINE_COATING == 10, "kind order drift");
 
 const std::array<KindOps, HSBA_PIPELINE_KIND_COUNT>& KindTable()
 {
@@ -201,6 +213,7 @@ const std::array<KindOps, HSBA_PIPELINE_KIND_COUNT>& KindTable()
         HSBA_KIND_ENTRY(FDM, "fdm"),   HSBA_KIND_ENTRY(SLA, "sla"),       HSBA_KIND_ENTRY(SLS, "sls"),
         HSBA_KIND_ENTRY(SLM, "slm"),   HSBA_KIND_ENTRY(LOM, "lom"),       HSBA_KIND_ENTRY(TDP, "tdp"),
         HSBA_KIND_ENTRY(WAAM, "waam"), HSBA_KIND_ENTRY(CUSTOM, "custom"), HSBA_KIND_ENTRY(FILETRANSFER, "filetransfer"),
+        HSBA_KIND_ENTRY(MACHINE, "machine"), HSBA_KIND_ENTRY(COATING, "coating"),
     };
     return table;
 }
