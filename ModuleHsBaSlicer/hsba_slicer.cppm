@@ -80,6 +80,8 @@ module;
 #include "LibHsBaSlicer/Pipeline/tdp_pipeline.hpp"
 #include "LibHsBaSlicer/Pipeline/waam_pipeline.hpp"
 #include "LibHsBaSlicer/Pipeline/custom_pipeline.hpp"
+#include "LibHsBaSlicer/Pipeline/machine_pipeline.hpp"
+#include "LibHsBaSlicer/Pipeline/coating_pipeline.hpp"
 
 // ---- Module interface ----
 export module hsba.slicer;
@@ -176,6 +178,10 @@ HsBaLomPipelineConfig_t defaultLomConfig();
 HsBaTdpPipelineConfig_t defaultTdpConfig();
 /// @brief Create default WAAM pipeline config.
 HsBaWaamPipelineConfig_t defaultWaamConfig();
+/// @brief Create default subtractive post-processing pipeline config.
+HsBaMachinePipelineConfig_t defaultMachineConfig();
+/// @brief Create default coating post-processing pipeline config.
+HsBaCoatingPipelineConfig_t defaultCoatingConfig();
 
 // ===========================================================================
 // Shared async / geometry types (③ cooperative job control, ④ geometry export)
@@ -704,6 +710,71 @@ private:
 };
 
 // ===========================================================================
+// MACHINE Pipeline (subtractive post-processing of a printed part)
+// ===========================================================================
+
+/// @brief Subtractive post-processing result (C++ style).
+struct MachineResult
+{
+    bool saved        = false;
+    int total_layers  = 0;
+    std::string output_path;
+    int scan_point_count = 0;   ///< Points that took part after outlier filtering
+    float removed_volume = 0.0F; ///< Planned removal volume (mm^3)
+    Geometry geometry;
+};
+
+/// @brief Subtractive post-processing pipeline (grind/mill tool path export).
+class MachinePipeline
+{
+public:
+    explicit MachinePipeline(HsBaMachinePipelineConfig_t cfg = defaultMachineConfig());
+
+    /// @brief Run the machining plan via the shared kernel; @p model is the target CAD.
+    /// @throws SlicerError on failure.
+    MachineResult run(const Model& model, ProgressFunc progress = {}) const;
+
+    /// @brief Launch the pipeline asynchronously with cooperative cancellation (③).
+    Job<MachineResult> runAsync(const Model& model, ProgressFunc progress = {}) const;
+
+private:
+    HsBaMachinePipelineConfig_t cfg_;
+};
+
+// ===========================================================================
+// COATING Pipeline (paint / plating / inkjet post-processing)
+// ===========================================================================
+
+/// @brief Coating post-processing result (C++ style).
+struct CoatingResult
+{
+    bool saved        = false;
+    int total_layers  = 0;
+    std::string output_path;
+    int zone_count    = 0;      ///< Zones the part was partitioned into
+    float coat_volume = 0.0F;   ///< Geometric coat budget (mm^3)
+    std::string mask_dir;       ///< Directory holding the per-level mask images
+    Geometry geometry;
+};
+
+/// @brief Coating post-processing pipeline (spray program and mask export).
+class CoatingPipeline
+{
+public:
+    explicit CoatingPipeline(HsBaCoatingPipelineConfig_t cfg = defaultCoatingConfig());
+
+    /// @brief Run the coating plan via the shared kernel; @p model is the part.
+    /// @throws SlicerError on failure.
+    CoatingResult run(const Model& model, ProgressFunc progress = {}) const;
+
+    /// @brief Launch the pipeline asynchronously with cooperative cancellation (③).
+    Job<CoatingResult> runAsync(const Model& model, ProgressFunc progress = {}) const;
+
+private:
+    HsBaCoatingPipelineConfig_t cfg_;
+};
+
+// ===========================================================================
 // File Transfer Pipeline
 // ===========================================================================
 
@@ -750,6 +821,8 @@ enum class ParamStoreKind
     Waam,
     Custom,
     FileTransfer,
+    Machine,
+    Coating,
 };
 
 /// @brief Storage backend; mobile builds only support Sqlite.
@@ -941,6 +1014,8 @@ HsBaSlmPipelineConfig_t defaultSlmConfig() { return HsBaSlmConfigDefault(); }
 HsBaLomPipelineConfig_t defaultLomConfig() { return HsBaLomConfigDefault(); }
 HsBaTdpPipelineConfig_t defaultTdpConfig() { return HsBaTdpConfigDefault(); }
 HsBaWaamPipelineConfig_t defaultWaamConfig() { return HsBaWaamConfigDefault(); }
+HsBaMachinePipelineConfig_t defaultMachineConfig() { return HsBaMachineConfigDefault(); }
+HsBaCoatingPipelineConfig_t defaultCoatingConfig() { return HsBaCoatingConfigDefault(); }
 
 // ===========================================================================
 // Kernel bridge helpers (shared by every pipeline run()/runAsync()).
@@ -1635,6 +1710,132 @@ std::vector<SpiralPoint> WaamPipeline::spiralPath(const Model& model) const
 }
 
 // ===========================================================================
+// MachinePipeline
+// ===========================================================================
+
+MachinePipeline::MachinePipeline(HsBaMachinePipelineConfig_t cfg) : cfg_(cfg) {}
+
+MachineResult MachinePipeline::run(const Model& model, ProgressFunc progress) const
+{
+    HsBaMachinePipelineConfig_t cfg = cfg_;
+    cfg.model_name = model.name().c_str();
+    cfg.capture_geometry = 1;
+    cfg.cancel_flag = nullptr;
+
+    const Kernel::MachineOutput o = Kernel::RunMachine(cfg, MakeHooks(progress, nullptr));
+    if (o.cancelled)
+        throw SlicerError(o.error.empty() ? "Cancelled" : o.error);
+    if (!o.success)
+        throw SlicerError(o.error);
+
+    MachineResult result;
+    result.saved = true;
+    result.total_layers = o.total_layers;
+    result.output_path = o.export_path;
+    result.scan_point_count = o.scan_point_count;
+    result.removed_volume = o.removed_volume;
+    result.geometry = ToGeometry(o.geometry);
+    return result;
+}
+
+Job<MachineResult> MachinePipeline::runAsync(const Model& model, ProgressFunc progress) const
+{
+    HsBaMachinePipelineConfig_t cfg = cfg_;
+    std::string name = model.name();
+    if (!PublishModel(name))
+        throw SlicerError("Model not available for async run: " + name);
+    // The measured cloud is a second pooled model, and a job runs on its own thread, so it has to
+    // be published here too; an empty or unpublished scan_name leaves the run on the nominal stock.
+    std::string scan = cfg_.scan_name ? cfg_.scan_name : "";
+    const bool scan_published = !scan.empty() && PublishModel(scan);
+    if (!scan.empty() && !scan_published)
+    {
+        UnpublishModel(name);
+        throw SlicerError("Scan not available for async run: " + scan);
+    }
+
+    return Job<MachineResult>::Start(
+        [cfg, name, scan](const std::atomic<bool>& cancel, const ProgressFunc& emit) {
+            HsBaMachinePipelineConfig_t c = cfg;
+            c.model_name = name.c_str();
+            c.scan_name = scan.empty() ? nullptr : scan.c_str();
+            c.capture_geometry = 1;
+            c.cancel_flag = &cancel;
+            const Kernel::MachineOutput o = Kernel::RunMachine(c, MakeHooks(emit, &cancel));
+            MachineResult value;
+            value.saved = o.success;
+            value.total_layers = o.total_layers;
+            value.output_path = o.export_path;
+            value.scan_point_count = o.scan_point_count;
+            value.removed_volume = o.removed_volume;
+            value.geometry = ToGeometry(o.geometry);
+            UnpublishModel(name);
+            if (!scan.empty())
+                UnpublishModel(scan);
+            return ToOutcome(o.success, o.cancelled, o.error, std::move(value));
+        },
+        std::move(progress));
+}
+
+// ===========================================================================
+// CoatingPipeline
+// ===========================================================================
+
+CoatingPipeline::CoatingPipeline(HsBaCoatingPipelineConfig_t cfg) : cfg_(cfg) {}
+
+CoatingResult CoatingPipeline::run(const Model& model, ProgressFunc progress) const
+{
+    HsBaCoatingPipelineConfig_t cfg = cfg_;
+    cfg.model_name = model.name().c_str();
+    cfg.capture_geometry = 1;
+    cfg.cancel_flag = nullptr;
+
+    const Kernel::CoatingOutput o = Kernel::RunCoating(cfg, MakeHooks(progress, nullptr));
+    if (o.cancelled)
+        throw SlicerError(o.error.empty() ? "Cancelled" : o.error);
+    if (!o.success)
+        throw SlicerError(o.error);
+
+    CoatingResult result;
+    result.saved = true;
+    result.total_layers = o.total_layers;
+    result.output_path = o.export_path;
+    result.zone_count = o.zone_count;
+    result.coat_volume = o.coat_volume;
+    result.mask_dir = o.mask_dir;
+    result.geometry = ToGeometry(o.geometry);
+    return result;
+}
+
+Job<CoatingResult> CoatingPipeline::runAsync(const Model& model, ProgressFunc progress) const
+{
+    HsBaCoatingPipelineConfig_t cfg = cfg_;
+    std::string name = model.name();
+    if (!PublishModel(name))
+        throw SlicerError("Model not available for async run: " + name);
+
+    return Job<CoatingResult>::Start(
+        [cfg, name](const std::atomic<bool>& cancel, const ProgressFunc& emit) {
+            HsBaCoatingPipelineConfig_t c = cfg;
+            c.model_name = name.c_str();
+            c.capture_geometry = 1;
+            c.cancel_flag = &cancel;
+            const Kernel::CoatingOutput o = Kernel::RunCoating(c, MakeHooks(emit, &cancel));
+            CoatingResult value;
+            value.saved = o.success;
+            value.total_layers = o.total_layers;
+            value.output_path = o.export_path;
+            value.zone_count = o.zone_count;
+            value.coat_volume = o.coat_volume;
+            value.mask_dir = o.mask_dir;
+            value.geometry = ToGeometry(o.geometry);
+            UnpublishModel(name);
+            return ToOutcome(o.success, o.cancelled, o.error, std::move(value));
+        },
+        std::move(progress));
+}
+
+// ===========================================================================
 // FileTransferPipeline
 // ===========================================================================
 
@@ -1700,6 +1901,10 @@ ParamPipelineKind ToLibKind(ParamStoreKind k)
             return ParamPipelineKind::Custom;
         case ParamStoreKind::FileTransfer:
             return ParamPipelineKind::FileTransfer;
+        case ParamStoreKind::Machine:
+            return ParamPipelineKind::Machine;
+        case ParamStoreKind::Coating:
+            return ParamPipelineKind::Coating;
         case ParamStoreKind::Fdm:
         default:
             return ParamPipelineKind::Fdm;

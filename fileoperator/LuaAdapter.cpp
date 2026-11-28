@@ -1381,6 +1381,12 @@ void* CreateConfigByTag(PipelineConfigTag tag, Utils::TypeInfo** out_ti)
     case PipelineConfigTag::FileTransfer:
         *out_ti = Utils::GetTypeInfo<HsBaFileTransferPipelineConfig_t>();
         return new HsBaFileTransferPipelineConfig_t(HsBaFileTransferConfigDefault());
+    case PipelineConfigTag::Machine:
+        *out_ti = Utils::GetTypeInfo<HsBaMachinePipelineConfig_t>();
+        return new HsBaMachinePipelineConfig_t(HsBaMachineConfigDefault());
+    case PipelineConfigTag::Coating:
+        *out_ti = Utils::GetTypeInfo<HsBaCoatingPipelineConfig_t>();
+        return new HsBaCoatingPipelineConfig_t(HsBaCoatingConfigDefault());
     default:
         return nullptr;
     }

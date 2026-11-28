@@ -33,6 +33,8 @@ enum class ParamPipelineKind
     Waam,
     Custom,
     FileTransfer,
+    Machine,
+    Coating,
 };
 
 /** @brief Storage backend; mobile targets support Sqlite only. */

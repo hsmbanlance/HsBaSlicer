@@ -35,6 +35,10 @@ ParamPipelineKind ToLibKind(HsBaPipelineKind k)
         return ParamPipelineKind::Custom;
     case HSBA_PIPELINE_FILETRANSFER:
         return ParamPipelineKind::FileTransfer;
+    case HSBA_PIPELINE_MACHINE:
+        return ParamPipelineKind::Machine;
+    case HSBA_PIPELINE_COATING:
+        return ParamPipelineKind::Coating;
     case HSBA_PIPELINE_FDM:
     default:
         return ParamPipelineKind::Fdm;

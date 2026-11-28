@@ -334,6 +334,61 @@ extern "C"
                                                    int* out_size);
 
     /* ========================================================================
+     *  Post-Processing Proto conversion
+     *
+     *  machine_pipe_config / machine_pipe_result and
+     *  coating_pipe_config / coating_pipe_result.
+     * ====================================================================== */
+
+    /**
+     * @brief Deserialize subtractive post-processing config from proto bytes (machine_pipe_config).
+     */
+    HSBA_SLICER_API int HsBaMachineConfigFromProtoBytes(const void* proto_data, int proto_size,
+                                                        HsBaMachinePipelineConfig_t* config);
+
+    /**
+     * @brief Serialize subtractive post-processing config to proto bytes.
+     */
+    HSBA_SLICER_API int HsBaMachineConfigToProtoBytes(const HsBaMachinePipelineConfig_t* config, void** out_data,
+                                                      int* out_size);
+
+    /**
+     * @brief Deserialize subtractive post-processing result from proto bytes (machine_pipe_result).
+     */
+    HSBA_SLICER_API int HsBaMachineResultFromProtoBytes(const void* proto_data, int proto_size,
+                                                        HsBaMachinePipelineResult_t* result);
+
+    /**
+     * @brief Serialize subtractive post-processing result to proto bytes.
+     */
+    HSBA_SLICER_API int HsBaMachineResultToProtoBytes(const HsBaMachinePipelineResult_t* result, void** out_data,
+                                                      int* out_size);
+
+    /**
+     * @brief Deserialize coating post-processing config from proto bytes (coating_pipe_config).
+     */
+    HSBA_SLICER_API int HsBaCoatingConfigFromProtoBytes(const void* proto_data, int proto_size,
+                                                        HsBaCoatingPipelineConfig_t* config);
+
+    /**
+     * @brief Serialize coating post-processing config to proto bytes.
+     */
+    HSBA_SLICER_API int HsBaCoatingConfigToProtoBytes(const HsBaCoatingPipelineConfig_t* config, void** out_data,
+                                                      int* out_size);
+
+    /**
+     * @brief Deserialize coating post-processing result from proto bytes (coating_pipe_result).
+     */
+    HSBA_SLICER_API int HsBaCoatingResultFromProtoBytes(const void* proto_data, int proto_size,
+                                                        HsBaCoatingPipelineResult_t* result);
+
+    /**
+     * @brief Serialize coating post-processing result to proto bytes.
+     */
+    HSBA_SLICER_API int HsBaCoatingResultToProtoBytes(const HsBaCoatingPipelineResult_t* result, void** out_data,
+                                                      int* out_size);
+
+    /* ========================================================================
      *  C struct memory cleanup helpers
      *
      *  Free malloc'd string fields in converted C structs.
@@ -388,6 +443,16 @@ extern "C"
      * @brief Free malloc'd string fields in WAAM config struct.
      */
     HSBA_SLICER_API void HsBaFreeWaamConfigStrings(HsBaWaamPipelineConfig_t* config);
+
+    /**
+     * @brief Free malloc'd string fields in subtractive post-processing config struct.
+     */
+    HSBA_SLICER_API void HsBaFreeMachineConfigStrings(HsBaMachinePipelineConfig_t* config);
+
+    /**
+     * @brief Free malloc'd string fields in coating post-processing config struct.
+     */
+    HSBA_SLICER_API void HsBaFreeCoatingConfigStrings(HsBaCoatingPipelineConfig_t* config);
 
 #ifdef __cplusplus
 }  // extern "C"

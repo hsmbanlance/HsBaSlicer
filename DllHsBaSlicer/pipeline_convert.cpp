@@ -812,6 +812,172 @@ HSBA_SLICER_API int HsBaWaamResultToProtoBytes(const HsBaWaamPipelineResult_t* r
     return 1;
 }
 
+// ========== Post-Processing (MACHINE / COATING) ==========
+
+HSBA_SLICER_API int HsBaMachineConfigFromProtoBytes(const void* proto_data, int proto_size,
+                                                   HsBaMachinePipelineConfig_t* config)
+{
+    if (!proto_data || proto_size <= 0 || !config)
+    {
+        return 0;
+    }
+    HsbaProto::machine_pipe_config msg;
+    if (!msg.ParseFromArray(proto_data, proto_size))
+    {
+        return 0;
+    }
+    HsBa::Slicer::MsgToMachineConfig(msg, config);
+    return 1;
+}
+
+HSBA_SLICER_API int HsBaMachineConfigToProtoBytes(const HsBaMachinePipelineConfig_t* config, void** out_data,
+                                                 int* out_size)
+{
+    if (!config || !out_data || !out_size)
+    {
+        return 0;
+    }
+    HsbaProto::machine_pipe_config msg;
+    HsBa::Slicer::MachineConfigToMsg(*config, &msg);
+    int const size = static_cast<int>(msg.ByteSizeLong());
+    void* buf = std::malloc(static_cast<size_t>(size));
+    if (!buf)
+    {
+        return 0;
+    }
+    if (!msg.SerializeToArray(buf, size))
+    {
+        std::free(buf);
+        return 0;
+    }
+    *out_data = buf;
+    *out_size = size;
+    return 1;
+}
+
+HSBA_SLICER_API int HsBaMachineResultFromProtoBytes(const void* proto_data, int proto_size,
+                                                   HsBaMachinePipelineResult_t* result)
+{
+    if (!proto_data || proto_size <= 0 || !result)
+    {
+        return 0;
+    }
+    HsbaProto::machine_pipe_result msg;
+    if (!msg.ParseFromArray(proto_data, proto_size))
+    {
+        return 0;
+    }
+    HsBa::Slicer::MsgToMachineResult(msg, result);
+    return 1;
+}
+
+HSBA_SLICER_API int HsBaMachineResultToProtoBytes(const HsBaMachinePipelineResult_t* result, void** out_data,
+                                                 int* out_size)
+{
+    if (!result || !out_data || !out_size)
+    {
+        return 0;
+    }
+    HsbaProto::machine_pipe_result msg;
+    HsBa::Slicer::MachineResultToMsg(*result, &msg);
+    int const size = static_cast<int>(msg.ByteSizeLong());
+    void* buf = std::malloc(static_cast<size_t>(size));
+    if (!buf)
+    {
+        return 0;
+    }
+    if (!msg.SerializeToArray(buf, size))
+    {
+        std::free(buf);
+        return 0;
+    }
+    *out_data = buf;
+    *out_size = size;
+    return 1;
+}
+
+HSBA_SLICER_API int HsBaCoatingConfigFromProtoBytes(const void* proto_data, int proto_size,
+                                                   HsBaCoatingPipelineConfig_t* config)
+{
+    if (!proto_data || proto_size <= 0 || !config)
+    {
+        return 0;
+    }
+    HsbaProto::coating_pipe_config msg;
+    if (!msg.ParseFromArray(proto_data, proto_size))
+    {
+        return 0;
+    }
+    HsBa::Slicer::MsgToCoatingConfig(msg, config);
+    return 1;
+}
+
+HSBA_SLICER_API int HsBaCoatingConfigToProtoBytes(const HsBaCoatingPipelineConfig_t* config, void** out_data,
+                                                 int* out_size)
+{
+    if (!config || !out_data || !out_size)
+    {
+        return 0;
+    }
+    HsbaProto::coating_pipe_config msg;
+    HsBa::Slicer::CoatingConfigToMsg(*config, &msg);
+    int const size = static_cast<int>(msg.ByteSizeLong());
+    void* buf = std::malloc(static_cast<size_t>(size));
+    if (!buf)
+    {
+        return 0;
+    }
+    if (!msg.SerializeToArray(buf, size))
+    {
+        std::free(buf);
+        return 0;
+    }
+    *out_data = buf;
+    *out_size = size;
+    return 1;
+}
+
+HSBA_SLICER_API int HsBaCoatingResultFromProtoBytes(const void* proto_data, int proto_size,
+                                                   HsBaCoatingPipelineResult_t* result)
+{
+    if (!proto_data || proto_size <= 0 || !result)
+    {
+        return 0;
+    }
+    HsbaProto::coating_pipe_result msg;
+    if (!msg.ParseFromArray(proto_data, proto_size))
+    {
+        return 0;
+    }
+    HsBa::Slicer::MsgToCoatingResult(msg, result);
+    return 1;
+}
+
+HSBA_SLICER_API int HsBaCoatingResultToProtoBytes(const HsBaCoatingPipelineResult_t* result, void** out_data,
+                                                 int* out_size)
+{
+    if (!result || !out_data || !out_size)
+    {
+        return 0;
+    }
+    HsbaProto::coating_pipe_result msg;
+    HsBa::Slicer::CoatingResultToMsg(*result, &msg);
+    int const size = static_cast<int>(msg.ByteSizeLong());
+    void* buf = std::malloc(static_cast<size_t>(size));
+    if (!buf)
+    {
+        return 0;
+    }
+    if (!msg.SerializeToArray(buf, size))
+    {
+        std::free(buf);
+        return 0;
+    }
+    *out_data = buf;
+    *out_size = size;
+    return 1;
+}
+
 // ========== Cleanup helpers ==========
 
 HSBA_SLICER_API void HsBaFreeFdmConfigStrings(HsBaFdmPipelineConfig_t* config)
@@ -944,4 +1110,33 @@ HSBA_SLICER_API void HsBaFreeWaamConfigStrings(HsBaWaamPipelineConfig_t* config)
     FreeIfNotNull(const_cast<char*&>(config->path_lua_script));
     FreeIfNotNull(const_cast<char*&>(config->path_lua_func));
     FreeIfNotNull(const_cast<char*&>(config->output_path));
+}
+
+HSBA_SLICER_API void HsBaFreeMachineConfigStrings(HsBaMachinePipelineConfig_t* config)
+{
+    if (!config)
+    {
+        return;
+    }
+    FreeIfNotNull(const_cast<char*&>(config->model_name));
+    FreeIfNotNull(const_cast<char*&>(config->model_path));
+    FreeIfNotNull(const_cast<char*&>(config->scan_name));
+    FreeIfNotNull(const_cast<char*&>(config->scan_path));
+    FreeIfNotNull(const_cast<char*&>(config->output_path));
+    FreeIfNotNull(const_cast<char*&>(config->post_process_lua_script));
+}
+
+HSBA_SLICER_API void HsBaFreeCoatingConfigStrings(HsBaCoatingPipelineConfig_t* config)
+{
+    if (!config)
+    {
+        return;
+    }
+    FreeIfNotNull(const_cast<char*&>(config->model_name));
+    FreeIfNotNull(const_cast<char*&>(config->model_path));
+    FreeIfNotNull(const_cast<char*&>(config->zones_json));
+    FreeIfNotNull(const_cast<char*&>(config->color_source_path));
+    FreeIfNotNull(const_cast<char*&>(config->robot_brand));
+    FreeIfNotNull(const_cast<char*&>(config->output_path));
+    FreeIfNotNull(const_cast<char*&>(config->export_lua_script));
 }

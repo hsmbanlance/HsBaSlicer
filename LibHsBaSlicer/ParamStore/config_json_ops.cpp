@@ -96,6 +96,10 @@ PipelineConfigTag ToTag(ParamPipelineKind kind)
         return PipelineConfigTag::Custom;
     case ParamPipelineKind::FileTransfer:
         return PipelineConfigTag::FileTransfer;
+    case ParamPipelineKind::Machine:
+        return PipelineConfigTag::Machine;
+    case ParamPipelineKind::Coating:
+        return PipelineConfigTag::Coating;
     }
     return PipelineConfigTag::Unknown;
 }
@@ -274,6 +278,16 @@ std::string DefaultConfigJson(ParamPipelineKind kind)
     case ParamPipelineKind::FileTransfer:
     {
         auto cfg = HsBaFileTransferConfigDefault();
+        return ConfigToJson(kind, &cfg);
+    }
+    case ParamPipelineKind::Machine:
+    {
+        auto cfg = HsBaMachineConfigDefault();
+        return ConfigToJson(kind, &cfg);
+    }
+    case ParamPipelineKind::Coating:
+    {
+        auto cfg = HsBaCoatingConfigDefault();
         return ConfigToJson(kind, &cfg);
     }
     }

@@ -377,6 +377,70 @@ inline TypeInfo* GetTypeInfo<HsBaFileTransferPipelineConfig_t>()
     return &info;
 }
 
+// ---------------------------------------------------------------------------
+// Subtractive post-processing (cut/grind of a printed part)
+// ---------------------------------------------------------------------------
+template <>
+inline TypeInfo* GetTypeInfo<HsBaMachinePipelineConfig_t>()
+{
+    static TypeInfo info;
+    info.Name = "HsBaMachinePipelineConfig";
+    info.destroy = [](void* p) { delete static_cast<HsBaMachinePipelineConfig_t*>(p); };
+    info.copy = [](const void* p) -> void*
+    { return new HsBaMachinePipelineConfig_t(*static_cast<const HsBaMachinePipelineConfig_t*>(p)); };
+    info.move = [](void* p) -> void*
+    { return new HsBaMachinePipelineConfig_t(std::move(*static_cast<HsBaMachinePipelineConfig_t*>(p))); };
+    info.fields.clear();
+    info.methods.clear();
+    HSBA_PARAM_FIELD(info, HsBaMachinePipelineConfig_t, model_name);
+    HSBA_PARAM_FIELD(info, HsBaMachinePipelineConfig_t, model_path);
+    HSBA_PARAM_FIELD(info, HsBaMachinePipelineConfig_t, scan_name);
+    HSBA_PARAM_FIELD(info, HsBaMachinePipelineConfig_t, scan_path);
+    HSBA_PARAM_FIELD(info, HsBaMachinePipelineConfig_t, stock_allowance);
+    HSBA_PARAM_FIELD(info, HsBaMachinePipelineConfig_t, layer_height);
+    HSBA_PARAM_FIELD(info, HsBaMachinePipelineConfig_t, cutter_diameter);
+    HSBA_PARAM_FIELD(info, HsBaMachinePipelineConfig_t, stepover);
+    HSBA_PARAM_FIELD(info, HsBaMachinePipelineConfig_t, strategy);
+    HSBA_PARAM_FIELD(info, HsBaMachinePipelineConfig_t, axis);
+    HSBA_PARAM_FIELD(info, HsBaMachinePipelineConfig_t, voxel_size);
+    HSBA_PARAM_FIELD(info, HsBaMachinePipelineConfig_t, outlier_k);
+    HSBA_PARAM_FIELD(info, HsBaMachinePipelineConfig_t, output_path);
+    HSBA_PARAM_FIELD(info, HsBaMachinePipelineConfig_t, post_process_lua_script);
+    return &info;
+}
+
+// ---------------------------------------------------------------------------
+// Coating post-processing (paint/plating of a printed part)
+// ---------------------------------------------------------------------------
+template <>
+inline TypeInfo* GetTypeInfo<HsBaCoatingPipelineConfig_t>()
+{
+    static TypeInfo info;
+    info.Name = "HsBaCoatingPipelineConfig";
+    info.destroy = [](void* p) { delete static_cast<HsBaCoatingPipelineConfig_t*>(p); };
+    info.copy = [](const void* p) -> void*
+    { return new HsBaCoatingPipelineConfig_t(*static_cast<const HsBaCoatingPipelineConfig_t*>(p)); };
+    info.move = [](void* p) -> void*
+    { return new HsBaCoatingPipelineConfig_t(std::move(*static_cast<HsBaCoatingPipelineConfig_t*>(p))); };
+    info.fields.clear();
+    info.methods.clear();
+    HSBA_PARAM_FIELD(info, HsBaCoatingPipelineConfig_t, model_name);
+    HSBA_PARAM_FIELD(info, HsBaCoatingPipelineConfig_t, model_path);
+    HSBA_PARAM_FIELD(info, HsBaCoatingPipelineConfig_t, mode);
+    HSBA_PARAM_FIELD(info, HsBaCoatingPipelineConfig_t, coat_thickness);
+    HSBA_PARAM_FIELD(info, HsBaCoatingPipelineConfig_t, zones_json);
+    HSBA_PARAM_FIELD(info, HsBaCoatingPipelineConfig_t, color_source_path);
+    HSBA_PARAM_FIELD(info, HsBaCoatingPipelineConfig_t, spray_pitch);
+    HSBA_PARAM_FIELD(info, HsBaCoatingPipelineConfig_t, spray_standoff);
+    HSBA_PARAM_FIELD(info, HsBaCoatingPipelineConfig_t, spray_axis);
+    HSBA_PARAM_FIELD(info, HsBaCoatingPipelineConfig_t, samples_per_turn);
+    HSBA_PARAM_FIELD(info, HsBaCoatingPipelineConfig_t, robot_brand);
+    HSBA_PARAM_FIELD(info, HsBaCoatingPipelineConfig_t, output_path);
+    HSBA_PARAM_FIELD(info, HsBaCoatingPipelineConfig_t, export_mask_images);
+    HSBA_PARAM_FIELD(info, HsBaCoatingPipelineConfig_t, export_lua_script);
+    return &info;
+}
+
 }  // namespace HsBa::Slicer::Utils
 
 #undef HSBA_PARAM_DEFINE_CONFIG_TYPEINFO
@@ -384,7 +448,7 @@ inline TypeInfo* GetTypeInfo<HsBaFileTransferPipelineConfig_t>()
 
 namespace HsBa::Slicer
 {
-/** @brief Type tags for the 9 Config structs; used by the Lua layer and ParamStore to pick a target table. */
+/** @brief Type tags for the 11 Config structs; used by the Lua layer and ParamStore to pick a target table. */
 enum class PipelineConfigTag : int
 {
     Unknown = 0,
@@ -397,6 +461,8 @@ enum class PipelineConfigTag : int
     Waam,
     Custom,
     FileTransfer,
+    Machine,
+    Coating,
 };
 
 /** @brief Force-instantiate the TypeInfo static object of every PipelineConfig type so its fields table is populated.
@@ -404,7 +470,7 @@ enum class PipelineConfigTag : int
  */
 void RegisterPipelineConfigTypes();
 
-/** @brief Whether the given TypeInfo* belongs to one of the 9 PipelineConfig structs. */
+/** @brief Whether the given TypeInfo* belongs to one of the PipelineConfig structs. */
 bool IsPipelineConfigType(const Utils::TypeInfo* ti) noexcept;
 
 /** @brief Return the PipelineConfigTag for a TypeInfo*; Unknown when unregistered. */
