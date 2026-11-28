@@ -44,6 +44,8 @@ To use LibHsBaSlicer, include the corresponding header files:
 #include "LibHsBaSlicer/Path/path_generator.hpp"
 #include "LibHsBaSlicer/Path/path_optimizer.hpp"        // Pre-output path optimization
 #include "LibHsBaSlicer/Path/sls_export.hpp"            // SLS Lua export
+#include "LibHsBaSlicer/Path/machine_export.hpp"        // Subtractive tool-path (G-code/NC) writer
+#include "LibHsBaSlicer/Path/coating_export.hpp"        // Coating robot program + per-level mask writer
 #include "LibHsBaSlicer/Floor/sla_floor.hpp"            // SLA floor/render/package
 #include "LibHsBaSlicer/Transfer/file_transfer.hpp"     // File transfer
 #include "LibHsBaSlicer/ParamStore/param_store_ops.hpp"  // Process parameter store
@@ -57,6 +59,8 @@ To use LibHsBaSlicer, include the corresponding header files:
 #include "LibHsBaSlicer/Pipeline/tdp_pipeline.hpp"       // Kernel::RunTdp
 #include "LibHsBaSlicer/Pipeline/waam_pipeline.hpp"      // Kernel::RunWaam
 #include "LibHsBaSlicer/Pipeline/custom_pipeline.hpp"    // Kernel::RunCustom
+#include "LibHsBaSlicer/Pipeline/machine_pipeline.hpp"   // Kernel::RunMachine
+#include "LibHsBaSlicer/Pipeline/coating_pipeline.hpp"   // Kernel::RunCoating
 #include "LibHsBaSlicer/Extends/LuaAddFunction.hpp"     // Lua extension registration
 #include "LibHsBaSlicer/Extends/EventSourceFunction.hpp" // C++ event sources
 #include "LibHsBaSlicer/version_info.hpp"               // Version info
@@ -260,6 +264,8 @@ namespace HsBa::Slicer::Kernel {
 | `tdp_pipeline.hpp` | `Kernel::RunTdp` | `HsBaTdpPipelineConfig_t` + `Hooks` | `Kernel::TdpOutput` |
 | `waam_pipeline.hpp` | `Kernel::RunWaam` | `HsBaWaamPipelineConfig_t` + `Hooks` | `Kernel::WaamOutput` |
 | `custom_pipeline.hpp` | `Kernel::RunCustom` | `HsBaCustomPipelineConfig_t` + `Hooks` | `Kernel::CustomOutput` |
+| `machine_pipeline.hpp` | `Kernel::RunMachine` | `HsBaMachinePipelineConfig_t` + `Hooks` | `Kernel::MachineOutput` (adds `scan_point_count`, `removed_volume`) |
+| `coating_pipeline.hpp` | `Kernel::RunCoating` | `HsBaCoatingPipelineConfig_t` + `Hooks` | `Kernel::CoatingOutput` (adds `zone_count`, `coat_volume`, `mask_dir`) |
 
 Each kernel entry takes the C-ABI config struct (the common currency both callers already hold)
 and returns a native output struct holding `std::string` errors / G-code / export paths plus the
@@ -354,6 +360,35 @@ pkg.layer_z_heights = z_heights;  // Per-layer Z heights
 // Lua script receives config/images/output_path globals
 SaveSlsPackageLua(pkg, "output/result.zip", "scripts/export_sls.lua", "export_sls");
 ```
+
+## Post-Processing Export (Subtractive / Coating)
+
+The two post-processing pipelines do not write through the slicing or image packaging channels; the
+work is done by the thin wrappers `Path/machine_export.hpp` and `Path/coating_export.hpp` (the
+matching C ABI entries in the Dll layer only marshal structs).
+
+```cpp
+#include "LibHsBaSlicer/Path/machine_export.hpp"
+#include "LibHsBaSlicer/Path/coating_export.hpp"
+using namespace HsBa::Slicer;
+
+// Subtractive: motion words only (G21/G90/G17, G0 travels, G1 cuts); spindle, coolant and tool
+// changes belong to the post-processor.
+MachineToolPath tp;                       // layers / rapid_height / travel_feed / cut_feed / plunge_feed
+SaveMachinePath(tp, "out/program.nc");    // third argument: inline Lua post-processor text
+
+// Coating: robot program plus one mask image per level
+CoatingProgram prog;                      // paths / brand / travel_velocity / spray_velocity
+SaveCoatingProgram(prog, "out/program.txt");   // third argument: export_coating() script file path
+WriteCoatingMasks(masks, zs, "out/program_masks", 0.2);  // layer_%04d.png, white = coated
+```
+
+Both writers return `bool` and optionally report the failure detail through `error_out`; the verdict is
+made before the output file is opened, so no empty file is left behind. Their script guards are asymmetric:
+`SaveMachinePath` returns `false` when the inline script neither returns a string nor sets `result`,
+whereas `SaveCoatingProgram` accepts the empty text and writes it. They build a `PointsPath` and a
+`RobotPath` respectively, so the globals available to a Lua script follow the path-writer convention (see
+section C.5 of the [Pipeline Lua API Reference](../lua_pipeline_api.md)).
 
 ## Path Optimization (Pre-Path-Output)
 
@@ -557,11 +592,17 @@ UnpublishModel("body");                     // Drop the process-wide copy; the l
 
 ### Text CSG via OCCT DRAW (`BuildCsgModel`)
 
-When OpenCASCADE is built with its Draw module (vcpkg feature `opencascade[tcl]`), a B-Rep model
-can be defined by a *text* CSG script rather than a file. `HasTextCsgSupport()` reports whether
-the running binary can evaluate such scripts; `BuildCsgModel(name, script, shapeName)` returns a
-model that is fully interchangeable with one loaded from a file (transformable, queryable,
-sliceable).
+When OpenCASCADE is built with its Draw module (vcpkg feature `text-csg`, which adds the port
+feature `opencascade[tcl]`), a B-Rep model can be defined by a *text* CSG script rather than a
+file. `HasTextCsgSupport()` reports whether the running binary can evaluate such scripts;
+`BuildCsgModel(name, script, shapeName)` returns a model that is fully interchangeable with one
+loaded from a file (transformable, queryable, sliceable).
+
+The bridge runs a full Tcl interpreter inside the process, so it is not compiled at all into a REST
+server build: `HSBA_ENABLE_TEXT_CSG` defaults to `AUTO`, which resolves to `OFF` whenever
+`HSBA_BUILD_REST_API=ON`, and the bridge then stays out even when the OpenCascade package does
+provide Draw. `HasTextCsgSupport()` reports false in such a binary and `BuildCsgModel` throws
+`NotSupportedError`.
 
 The script is OCCT DRAW Test Harness text, one command per line:
 

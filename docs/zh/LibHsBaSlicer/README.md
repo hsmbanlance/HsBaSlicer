@@ -44,6 +44,8 @@ LibHsBaSlicer
 #include "LibHsBaSlicer/Path/path_generator.hpp"
 #include "LibHsBaSlicer/Path/path_optimizer.hpp"        // 路径输出前置优化
 #include "LibHsBaSlicer/Path/sls_export.hpp"            // SLS Lua 导出
+#include "LibHsBaSlicer/Path/machine_export.hpp"        // 切削磨刀路（G-code/NC）写入
+#include "LibHsBaSlicer/Path/coating_export.hpp"        // 涂层机器人程序 + 逐层掩膜图写入
 #include "LibHsBaSlicer/Floor/sla_floor.hpp"            // SLA 地板/渲染/打包
 #include "LibHsBaSlicer/Transfer/file_transfer.hpp"     // 文件传输
 #include "LibHsBaSlicer/ParamStore/param_store_ops.hpp"  // 工艺参数存储
@@ -57,6 +59,8 @@ LibHsBaSlicer
 #include "LibHsBaSlicer/Pipeline/tdp_pipeline.hpp"       // Kernel::RunTdp
 #include "LibHsBaSlicer/Pipeline/waam_pipeline.hpp"      // Kernel::RunWaam
 #include "LibHsBaSlicer/Pipeline/custom_pipeline.hpp"    // Kernel::RunCustom
+#include "LibHsBaSlicer/Pipeline/machine_pipeline.hpp"   // Kernel::RunMachine
+#include "LibHsBaSlicer/Pipeline/coating_pipeline.hpp"   // Kernel::RunCoating
 #include "LibHsBaSlicer/Extends/LuaAddFunction.hpp"     // Lua 扩展注册
 #include "LibHsBaSlicer/Extends/EventSourceFunction.hpp" // C++ 事件源
 #include "LibHsBaSlicer/version_info.hpp"               // 版本信息
@@ -247,6 +251,8 @@ namespace HsBa::Slicer::Kernel {
 | `tdp_pipeline.hpp` | `Kernel::RunTdp` | `HsBaTdpPipelineConfig_t` + `Hooks` | `Kernel::TdpOutput` |
 | `waam_pipeline.hpp` | `Kernel::RunWaam` | `HsBaWaamPipelineConfig_t` + `Hooks` | `Kernel::WaamOutput` |
 | `custom_pipeline.hpp` | `Kernel::RunCustom` | `HsBaCustomPipelineConfig_t` + `Hooks` | `Kernel::CustomOutput` |
+| `machine_pipeline.hpp` | `Kernel::RunMachine` | `HsBaMachinePipelineConfig_t` + `Hooks` | `Kernel::MachineOutput`（额外带 `scan_point_count`、`removed_volume`） |
+| `coating_pipeline.hpp` | `Kernel::RunCoating` | `HsBaCoatingPipelineConfig_t` + `Hooks` | `Kernel::CoatingOutput`（额外带 `zone_count`、`coat_volume`、`mask_dir`） |
 
 每个内核入口接受 C ABI 配置结构体（两个调用者都拿得出的共同货币），返回原生输出结构，里面是
 `std::string` 的错误/G-code/导出路径加上可选的 `GeometryCapture`。Dll 拿到后转换为
@@ -337,6 +343,32 @@ pkg.layer_z_heights = z_heights;  // 各层 Z 高度
 // Lua 脚本接收 config/images/output_path 全局变量
 SaveSlsPackageLua(pkg, "output/result.zip", "scripts/export_sls.lua", "export_sls");
 ```
+
+## 后处理导出（切削磨 / 涂层）
+
+两条后处理流水线的写盘环节不经过切片/图像打包通道，而由 `Path/machine_export.hpp` 与
+`Path/coating_export.hpp` 两个薄封装完成（Dll 的同名 C ABI 入参只负责 marshalling）。
+
+```cpp
+#include "LibHsBaSlicer/Path/machine_export.hpp"
+#include "LibHsBaSlicer/Path/coating_export.hpp"
+using namespace HsBa::Slicer;
+
+// 切削磨：只发运动字（G21/G90/G17、G0 快移、G1 切削）；主轴/冷却/换刀属于后处理职责
+MachineToolPath tp;                       // layers / rapid_height / travel_feed / cut_feed / plunge_feed
+SaveMachinePath(tp, "out/program.nc");    // 第三个参数是内联 Lua 后处理脚本文本
+
+// 涂层：机器人程序 + 逐层掩膜图
+CoatingProgram prog;                      // paths / brand / travel_velocity / spray_velocity
+SaveCoatingProgram(prog, "out/program.txt");   // 第三个参数是 export_coating() 脚本文件路径
+WriteCoatingMasks(masks, zs, "out/program_masks", 0.2);  // layer_%04d.png，白=上色区
+```
+
+两个写入函数均返回 `bool` 并可选地用 `error_out` 带回失败细节；失败判定发生在落盘之前，不会留下空文件。
+两者的脚本护栏不对称：`SaveMachinePath` 在内联脚本既没 `return` 字符串也没设 `result` 时返回 `false`，
+`SaveCoatingProgram` 则把脚本返回的空文本当作成功照写。它们内部分别构建 `PointsPath` 与 `RobotPath`，
+因此 Lua 脚本可用的全局变量沿用路径写入器的约定（见
+[流水线 Lua API 参考](../lua_pipeline_api.md) 的 C.5）。
 
 ## 路径优化（路径输出前置）
 
@@ -533,9 +565,13 @@ UnpublishModel("body");                     // 仅撤进程级副本，调用线
 
 ### 文本 CSG（`BuildCsgModel`，OCCT DRAW）
 
-OpenCASCADE 带 Draw 模块（vcpkg 特性 `opencascade[tcl]`）编译时，可以以**文本** CSG 脚本定义 B-Rep
-模型而不依赖文件。`HasTextCsgSupport()` 返回当前二进制是否可以求值这类脚本；`BuildCsgModel(name,
-script, shapeName)` 返回的模型与从文件加载的完全同位，可变换、可查询、可切片。
+OpenCASCADE 带 Draw 模块（vcpkg 特性 `text-csg`，它叠加端口的 `opencascade[tcl]`）编译时，可以以**文本**
+CSG 脚本定义 B-Rep 模型而不依赖文件。`HasTextCsgSupport()` 返回当前二进制是否可以求值这类脚本；
+`BuildCsgModel(name, script, shapeName)` 返回的模型与从文件加载的完全同位，可变换、可查询、可切片。
+
+桥接在进程里跑的是一个完整的 Tcl 解释器，所以 REST 服务构建根本不把它编进去：只要 `HSBA_BUILD_REST_API=ON`，
+`HSBA_ENABLE_TEXT_CSG` 的 `AUTO` 会解为 `OFF`，即使 OpenCASCADE 本身带 Draw 也不变。
+在这种二进制里 `HasTextCsgSupport()` 为假，`BuildCsgModel` 抛 `NotSupportedError`。
 
 脚本使用 OCCT DRAW Test Harness 命令，一行一条：
 
