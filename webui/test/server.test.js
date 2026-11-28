@@ -26,12 +26,36 @@ import {
 
 // ---------------------------- fixtures ----------------------------
 
-function listen(server) {
+/**
+ * Ports an ephemeral bind can land on that global fetch refuses to connect to.
+ *
+ * WHATWG fetch screens the destination against the URL "blocked port" list before it opens a socket, so
+ * a console bound to 5060 or 6666 serves requests perfectly while every fetch aimed at it fails with an
+ * opaque "bad port" network error, raised inside whichever case happens to run next. That is reachable:
+ * Windows ships some installs with a TCP dynamic range starting at 1024 and about 14k ports, and the
+ * blocked numbers live inside it. Measured on this runtime rather than copied from the spec, which also
+ * names 4046, 5432 and 5447 while fetch connects to those. Anything below 1024 is refused for the same
+ * reason (the rest of the list lives there) and never bound without elevation, so it is screened too.
+ */
+const BLOCKED_PORTS = new Set([1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061, 6665, 6666, 6667, 6668, 6669, 6697, 10080]);
+
+/** @brief Whether fetch will agree to talk to a freshly bound port at all. */
+function isFetchablePort(port) {
+  return Number.isInteger(port) && port >= 1024 && !BLOCKED_PORTS.has(port);
+}
+
+/** @brief The port a listening server holds, or 0 once it has none. */
+function boundPort(server) {
+  return server.address()?.port ?? 0;
+}
+
+/** @brief Bind once to an OS-chosen loopback port. */
+function bindOnce(server) {
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
       server.removeListener("error", reject);
-      resolve(server);
+      resolve();
     });
   });
 }
@@ -44,8 +68,39 @@ async function closeServer(server) {
   await new Promise((resolve) => server.close(() => resolve()));
 }
 
+/**
+ * @brief Listen on an ephemeral port fetch can reach, releasing the socket and binding again if not.
+ *
+ * A server object can be re-listened after close, so one object per case keeps the retry invisible.
+ */
+async function listen(server) {
+  for (let attempt = 0; attempt < 8; ++attempt) {
+    await bindOnce(server);
+    if (isFetchablePort(boundPort(server))) {
+      return server;
+    }
+    await closeServer(server);
+  }
+  throw new Error("no ephemeral port outside the fetch blocked range");
+}
+
+/** @brief startConsole with the same port screen as listen(), so a case never inherits the flake. */
+async function startConsoleServer(options) {
+  for (let attempt = 0; attempt < 8; ++attempt) {
+    const server = await startConsole(options);
+    if (isFetchablePort(boundPort(server))) {
+      return server;
+    }
+    await closeServer(server);
+  }
+  throw new Error("no ephemeral port outside the fetch blocked range");
+}
+
+/** @brief The http origin a bound server answers on, refused early when the port is unusable. */
 function originOf(server) {
-  return `http://127.0.0.1:${server.address().port}`;
+  const port = boundPort(server);
+  assert.ok(isFetchablePort(port), `server is not bound to a fetchable port: ${JSON.stringify(server.address())}`);
+  return `http://127.0.0.1:${port}`;
 }
 
 function sendJson(res, status, payload) {
@@ -296,7 +351,7 @@ function respond(req, res, body, state) {
 /** @brief Run a case against a live console paired with a recording fake REST server. */
 async function withConsole(options, run) {
   const upstream = await listen(createFakeRestApi());
-  const consoleServer = await startConsole({
+  const consoleServer = await startConsoleServer({
     restUrl: originOf(upstream),
     host: "127.0.0.1",
     port: 0,
@@ -504,7 +559,7 @@ describe("api proxy", () => {
 
   it("keeps a path prefix configured in --rest-url", async () => {
     const upstream = await listen(createFakeRestApi());
-    const consoleServer = await startConsole({
+    const consoleServer = await startConsoleServer({
       restUrl: `${originOf(upstream)}/hsba/`,
       host: "127.0.0.1",
       port: 0,
@@ -556,7 +611,7 @@ describe("status and header passthrough", () => {
     const deadOrigin = originOf(deadUpstream);
     await closeServer(deadUpstream);
 
-    const consoleServer = await startConsole({ restUrl: deadOrigin, host: "127.0.0.1", port: 0 });
+    const consoleServer = await startConsoleServer({ restUrl: deadOrigin, host: "127.0.0.1", port: 0 });
     try {
       const response = await fetch(`${originOf(consoleServer)}/api/health`);
       assert.equal(response.status, 502);

@@ -312,6 +312,12 @@ the block and base64 bounds) and the package helpers (per-segment URL encoding, 
 numeric ordering, the JSON-only submission flag). Keeping that maths in the DOM-free helpers is
 what makes it testable at all: the page then only has to prove it applied the numbers.
 
+Both suites also screen the ephemeral port they get. WHATWG fetch refuses the URL "blocked port" list
+(5060, 6666, 10080 and friends) before it opens a socket, and a Windows install whose TCP dynamic range
+starts at 1024 hands those numbers out, so `listen(0)` can park a console on a port that every later
+`fetch` in the same case fails with an opaque "bad port" — a flake that looks like a product bug. The
+harness releases such a socket and binds again rather than carrying it into a test.
+
 The page logic itself is executed too: `test/server.test.js` runs the served `model.js`, `view.js`
 and `app.js` in a `node:vm`
 context against a minimal DOM (elements created on demand by id, working `localStorage`, a `fetch`

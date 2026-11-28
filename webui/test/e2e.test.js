@@ -79,16 +79,48 @@ function findRestServer() {
   return ordered[0] || null;
 }
 
+/**
+ * Ports global fetch refuses to connect to. This mirrors the screen in server.test.js, where the reasoning
+ * is written up. It is repeated rather than shared because Node's default test discovery executes every
+ * file under test/, so a helper module there would report as a test file of its own.
+ */
+const BLOCKED_PORTS = new Set([1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061, 6665, 6666, 6667, 6668, 6669, 6697, 10080]);
+
+/** @brief Whether fetch will agree to reach a port; a blocked one would fail every case from the first fetch. */
+function isFetchablePort(port) {
+  return Number.isInteger(port) && port >= 1024 && !BLOCKED_PORTS.has(port);
+}
+
 /** @brief Reserve a free loopback port, then release it for the child process. */
 async function freePort() {
-  const probe = net.createServer();
-  await new Promise((resolve, reject) => {
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", resolve);
-  });
-  const { port } = probe.address();
-  await new Promise((resolve) => probe.close(() => resolve()));
-  return port;
+  for (let attempt = 0; attempt < 8; ++attempt) {
+    const probe = net.createServer();
+    await new Promise((resolve, reject) => {
+      probe.once("error", reject);
+      probe.listen(0, "127.0.0.1", resolve);
+    });
+    const { port } = probe.address();
+    await new Promise((resolve) => probe.close(() => resolve()));
+    if (isFetchablePort(port)) {
+      return port;
+    }
+    // The number goes into the child's ini and into every URL this suite fetches, so a blocked port is
+    // not merely awkward here: waitForHealth would poll a refused destination until its timeout expired.
+  }
+  throw new Error("no ephemeral port outside the fetch blocked range");
+}
+
+/** @brief startConsole on an ephemeral port, asking for another one fetch is willing to reach. */
+async function startFetchableConsole(options) {
+  for (let attempt = 0; attempt < 8; ++attempt) {
+    const server = await startConsole(options);
+    if (isFetchablePort(server.address()?.port ?? 0)) {
+      return server;
+    }
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(() => resolve()));
+  }
+  throw new Error("no ephemeral port outside the fetch blocked range");
 }
 
 /**
@@ -552,7 +584,7 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
 
     restBase = `http://127.0.0.1:${port}`;
     await waitForHealth(restBase, child, () => output);
-    consoleServer = await startConsole({ restUrl: restBase, host: "127.0.0.1", port: 0 });
+    consoleServer = await startFetchableConsole({ restUrl: restBase, host: "127.0.0.1", port: 0 });
   });
 
   after(async () => {
