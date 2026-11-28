@@ -50,6 +50,7 @@
     Pipeline: "流水线",
     "Load default config": "加载默认配置",
     "Model file": "模型文件",
+    "Colour file (coating)": "颜色文件（上色）",
     "capture geometry": "捕获几何",
     "embed preview images (fdm)": "嵌入预览图像 (fdm)",
     "Submit job": "提交任务",
@@ -140,6 +141,7 @@
     "jobs auto-refresh paused: unauthorized (401); save an API key to resume":
       "任务自动刷新已暂停：未授权 (401)；保存 API 密钥以恢复",
     "config is not JSON - gcode_thumbnails not applied": "配置不是 JSON - 未应用 gcode_thumbnails",
+    "a colour file needs a model file - the colour file was not sent": "颜色文件需要同时提供模型文件 - 本次未上传颜色文件",
     "preview needs a download instead:": "预览需要改为下载：",
     is: "是",
     binary: "二进制",

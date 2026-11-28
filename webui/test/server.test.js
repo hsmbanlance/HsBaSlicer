@@ -164,10 +164,15 @@ function respond(req, res, body, state) {
       sendJson(res, 200, { status: "ok", uptime_seconds: 12 });
       return;
     case "/api/pipelines":
-      sendJson(res, 200, { kinds: [{ name: "fdm" }, { name: "sla" }] });
+      sendJson(res, 200, { kinds: [{ name: "fdm" }, { name: "sla" }, { name: "coating" }] });
       return;
     case "/api/config/default/fdm":
       sendJson(res, 200, { layer_height: 0.2, output_path: "" });
+      return;
+    case "/api/config/default/coating":
+      // The coating wide table, abbreviated: what matters here is that it has a colour field for the
+      // proxy to inject an uploaded path into.
+      sendJson(res, 200, { model_path: "", color_source_path: "", zones_json: "[]", spray_pitch: 1 });
       return;
     case "/api/version":
       sendJson(res, 200, { librariesName: "HsBaSlicer", version: "9.9.9", buildType: "Release" });
@@ -217,6 +222,7 @@ function respond(req, res, body, state) {
       res.end(state.inlineResult);
       return;
     case "/api/jobs/fdm":
+    case "/api/jobs/coating":
       // What routes.cpp answers for an accepted submission; the body of the call is what the page
       // tests read back out of `upstream.calls`.
       sendJson(res, 202, { id: "job-9", state: "queued", detail: "accepted" });
@@ -703,6 +709,8 @@ describe("result download names", () => {
         tdp: "zip",
         waam: "txt",
         custom: "txt",
+        machine: "nc",
+        coating: "txt",
       };
       for (const [kind, extension] of Object.entries(suffixes)) {
         assert.equal(http_.resultFilename("", "job-7", kind), `job-7.${extension}`, kind);
@@ -1482,6 +1490,26 @@ describe("page contract", () => {
       // Four more views added no column and no table: the shape of the console has not drifted.
       assert.equal(headerCount(html, "jobs-body"), columnConstant(script, "JOB_COLUMNS"));
       assert.equal(columnConstant(script, "JOB_COLUMNS"), 8);
+    });
+  });
+
+  it("offers the colour file only to the pipeline that reads one", async () => {
+    await withConsole({}, async ({ base }) => {
+      const { html, script } = await pageBundle(base);
+
+      // The second upload exists beside the model file, and it is labelled as coating-only because no
+      // other config struct has a color_source_path the server could inject into.
+      assert.match(html, /<label class="file-label" for="color">Colour file \(coating\)<\/label>/);
+      assert.match(html, /<input id="color" type="file">/);
+      assert.match(script, /byId\("color"\)\.disabled = byId\("kind"\)\.value !== "coating"/);
+      // Greyed out for the kinds picked before the operator ever touches the selector: the listing
+      // fills the select without firing a change event, so the gate has to run there too.
+      assert.match(script, /async function loadKinds\(\)[\s\S]{0,900}syncColorOption\(\);/);
+      assert.match(script, /byId\("kind"\)\.addEventListener\("change", \(\) => run\(syncColorOption\)\);/);
+      // The colour part travels with a model part, inside the multipart body only; a JSON submission has
+      // no part to hold it, and the log then names the file the page left behind rather than pretending.
+      assert.match(script, /form\.append\("model", file, file\.name\);\s*if \(colorFile\) \{\s*form\.append\("color", colorFile, colorFile\.name\);/);
+      assert.match(script, /if \(colorFile\) {[\s\S]{0,400}writeLog\(tr\("a colour file needs a model file - the colour file was not sent"\), "info"\);/);
     });
   });
 
@@ -2318,6 +2346,78 @@ describe("page behaviour", () => {
         await harness.settle(() => harness.byId("fdm-thumbnails").disabled === true),
         "a package-writing kind kept the preview option enabled",
       );
+      assert.deepEqual(harness.logErrors(), []);
+    });
+  });
+
+  it("attaches a colour file to the coating submission and to no other", async () => {
+    await withConsole({}, async ({ upstream, base }) => {
+      const harness = await bootPage(base);
+      assert.ok(
+        await harness.settle(() => harness.byId("kind").value === "fdm" && harness.byId("config").value.length > 0),
+        "the pipeline list or its default config never arrived",
+      );
+      // The first pipeline picked from the listing has no colour field to fill, so the box starts out
+      // dead: an upload that the server can only refuse should not be offerable.
+      assert.equal(harness.byId("color").disabled, true, "a non-coating kind accepted a colour file");
+
+      const kind = harness.byId("kind");
+      kind.value = "coating";
+      fire(kind, "change");
+      assert.ok(
+        await harness.settle(() => harness.byId("color").disabled === false),
+        "coating kept the colour input greyed out",
+      );
+
+      const posted = () =>
+        upstream.calls.filter((call) => call.method === "POST" && (call.url || "").startsWith("/api/jobs/"));
+
+      // A colour file with no model cannot travel: a JSON body has no part to hold it. The page still
+      // runs the job the config describes — that half is well-formed — but names the file it left
+      // behind instead of letting the operator believe the colours went along.
+      const configText = '{"zones_json":"[{\\"name\\":\\"lower\\",\\"color\\":\\"red\\"}]"}';
+      harness.byId("config").value = configText;
+      const orphan = new Blob(["v 0 0 0\n"]);
+      orphan.name = "part.obj";
+      harness.byId("color").files = [orphan];
+      harness.byId("submit").click();
+      assert.ok(
+        await harness.settle(() => /a colour file needs a model file/.test(logLines(harness).join(" | "))),
+        "a colour file without a model went unsaid",
+      );
+      assert.ok(await harness.settle(() => posted().length === 1), "the config-only submission never arrived");
+      assert.match((posted()[0].headers || {})["content-type"] || "", /^application\/json/);
+      assert.equal(posted()[0].body, configText);
+      assert.doesNotMatch(posted()[0].body, /v 0 0 0/);
+
+      // With both halves attached the submission is multipart, and the two files keep their names.
+      const model = new Blob([
+        "solid cube\n"
+        + "facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\n"
+        + "endsolid cube\n",
+      ]);
+      model.name = "cube.stl";
+      harness.byId("model").files = [model];
+      harness.byId("submit").click();
+      assert.ok(await harness.settle(() => posted().length === 2), "the coating submission never arrived");
+      const call = posted()[1];
+      // The capture checkbox ships ticked, so the query rides along with the multipart body.
+      assert.equal(call.url, "/api/jobs/coating?geometry=1");
+      assert.match((call.headers || {})["content-type"] || "", /^multipart\/form-data; boundary=/);
+      assert.match(call.body, /name="config"/);
+      assert.match(call.body, /name="model"; filename="cube\.stl"/);
+      assert.match(call.body, /name="color"; filename="part\.obj"/);
+      // The colour payload travels verbatim, and the config the operator typed is not rewritten.
+      assert.match(call.body, /v 0 0 0/);
+      assert.ok(call.body.includes(configText), "the config the operator typed was rewritten");
+      assert.deepEqual(harness.logErrors(), []);
+
+      // A coating run with no colour file is still an ordinary submission: one part, no colour header.
+      harness.byId("color").files = [];
+      harness.byId("submit").click();
+      assert.ok(await harness.settle(() => posted().length === 3), "the model-only submission never arrived");
+      assert.doesNotMatch(posted()[2].body, /name="color"/);
+      assert.match(posted()[2].body, /name="model"; filename="cube\.stl"/);
       assert.deepEqual(harness.logErrors(), []);
     });
   });

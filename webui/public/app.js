@@ -129,6 +129,7 @@
     // Filling the select picks its first option without any change event reaching the page, so the
     // preview-image box has to be re-evaluated here rather than only when the operator switches kind.
     syncThumbnailOption();
+    syncColorOption();
   }
 
   async function loadDefaultConfig() {
@@ -149,6 +150,17 @@
    */
   function syncThumbnailOption() {
     byId("fdm-thumbnails").disabled = byId("kind").value !== "fdm";
+  }
+
+  /**
+   * @brief Offer the colour source file only to the pipeline that reads one.
+   *
+   * A coating zone may name a colour of the authored model, and the second multipart part is how that
+   * model reaches the server. No other kind declares a field that could hold it, so leaving the input
+   * live for them would only produce a refusal once the request landed.
+   */
+  function syncColorOption() {
+    byId("color").disabled = byId("kind").value !== "coating";
   }
 
   async function submitJob() {
@@ -174,13 +186,23 @@
     const capture = byId("geometry-capture").checked ? "?geometry=1" : "";
     const path = "/api/jobs/" + encodeURIComponent(kind) + capture;
     const file = byId("model").files[0];
+    const colorFile = byId("color").files[0];
     let job;
     if (file) {
       const form = new FormData();
       form.append("config", new Blob([body], { type: "application/json" }), "config.json");
       form.append("model", file, file.name);
+      if (colorFile) {
+        form.append("color", colorFile, colorFile.name);
+      }
       job = await callJson(path, { method: "POST", body: form });
     } else {
+      if (colorFile) {
+        // A colour file only travels inside a multipart submission, and the server wants the model part
+        // first; the job itself is still worth running from the config alone, so say what was dropped
+        // rather than leading the operator to believe the colours went along.
+        writeLog(tr("a colour file needs a model file - the colour file was not sent"), "info");
+      }
       job = await callJson(path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -727,6 +749,7 @@
     });
     byId("load-config").addEventListener("click", () => run(loadDefaultConfig));
     byId("kind").addEventListener("change", () => run(syncThumbnailOption));
+    byId("kind").addEventListener("change", () => run(syncColorOption));
     byId("submit").addEventListener("click", () => run(submitJob));
     byId("jobs-refresh").addEventListener("click", () => run(async () => {
       await refreshJobs();
@@ -739,6 +762,7 @@
     byId("package-next").addEventListener("click", () => run(() => stepPackage(1)));
     clearPreview();
     syncThumbnailOption();
+    syncColorOption();
 
     byId("geometry-prev").addEventListener("click", () => run(() => stepGeometry(-1)));
     byId("geometry-next").addEventListener("click", () => run(() => stepGeometry(1)));

@@ -53,6 +53,8 @@
       <button id="load-config" type="button">Load default config</button>
       <label class="file-label" for="model">Model file</label>
       <input id="model" type="file">
+      <label class="file-label" for="color">Colour file (coating)</label>
+      <input id="color" type="file">
       <label class="check"><input id="geometry-capture" type="checkbox" checked> capture geometry</label>
       <label class="check"><input id="fdm-thumbnails" type="checkbox"> embed preview images (fdm)</label>
       <button id="submit" type="button" class="primary">Submit job</button>
@@ -66,6 +68,11 @@
       <span class="mono">Preview</span> to read the result itself in the panel below the table.
       <span class="mono">capture geometry</span> adds <span class="mono">?geometry=1</span> to the
       submission so the <span class="mono">Layer geometry</span> panel below has something to draw.
+      The <span class="mono">colour file</span> is a coating-only second upload: it carries the authored
+      colours (a <span class="mono">.obj</span> with its <span class="mono">.mtl</span>, a coloured
+      <span class="mono">.ply</span>, or a coloured <span class="mono">.glb</span>/<span class="mono">.gltf</span>
+      where the server was built with <span class="mono">cgltf</span>) that a zone can name in
+      <span class="mono">zones_json</span> to get its own ink channel.
       <span class="mono">embed preview images</span> sets <span class="mono">gcode_thumbnails</span>
       in the config of <span class="mono">fdm</span> only, which makes the engine project the model it
       just sliced into the comments at the head of its G-code.</p>

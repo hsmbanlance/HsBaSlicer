@@ -39,7 +39,7 @@ import { startConsole } from "../server.js";
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const EXE_NAME = process.platform === "win32" ? "HsBaSlicerRestServer.exe" : "HsBaSlicerRestServer";
 const SEARCH_ROOTS = ["out/build", "out/install", "build"];
-const EXPECTED_KINDS = ["fdm", "sla", "sls", "slm", "lom", "tdp", "waam", "custom", "filetransfer"];
+const EXPECTED_KINDS = ["fdm", "sla", "sls", "slm", "lom", "tdp", "waam", "custom", "filetransfer", "machine", "coating"];
 
 /** @brief Lower is better: a Release tree first, an unknown layout second, a Debug build last. */
 function buildRank(candidate) {
@@ -323,6 +323,23 @@ const OUTPUT_PIPELINES = [
     // The script counts layers itself, so only a lower bound is claimed here.
     minLayers: 2,
   },
+  {
+    // Post-processing needs no export script and no scan either: without a measurement the machine
+    // still plans the nominal allowance band, so the bunny alone is a runnable request.
+    kind: "machine",
+    file: "machine.nc",
+    config: (model) => ({ layer_height: model.layer }),
+    // The topmost level can fall above the part, so the plan may hold one empty level less.
+    minLayers: 2,
+  },
+  {
+    // Coating stacks levels by spray pitch rather than by layer height, and writes the per-level
+    // zone masks beside the program.
+    kind: "coating",
+    file: "coating.txt",
+    config: (model) => ({ spray_pitch: model.layer }),
+    minLayers: 2,
+  },
 ];
 
 /**
@@ -352,6 +369,143 @@ function local(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+/** @brief The eight corners of a 6×6×6 cube, in the order the C++ coating tests use. */
+const BOX_CORNERS = [
+  [0, 0, 0], [6, 0, 0], [6, 6, 0], [0, 6, 0],
+  [0, 0, 6], [6, 0, 6], [6, 6, 6], [0, 6, 6],
+];
+
+/**
+ * @brief That cube as a plain ASCII STL — a format that cannot carry a colour, which is the point.
+ *
+ * The face normals are filler: libigl takes the geometry from the vertex triples, exactly as the
+ * `tests/GuiApi` cube fixtures do.
+ */
+function boxStl() {
+  const facets = [
+    [0, 3, 2], [0, 2, 1], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4],
+    [2, 3, 7], [2, 7, 6], [0, 4, 7], [0, 7, 3], [1, 2, 6], [1, 6, 5],
+  ];
+  const facet = (tri) => "  facet normal 0.0 0.0 1.0\n    outer loop\n"
+    + tri.map((v) => `      vertex ${BOX_CORNERS[v].join(" ")}\n`).join("")
+    + "    endloop\n  endfacet\n";
+  return "solid box\n" + facets.map(facet).join("") + "endsolid box\n";
+}
+
+/** @brief The same cube cut at z=3: twelve vertices, the lower shell red, the upper one blue. */
+const COLOUR_BOX_VERTS = [
+  [0, 0, 0], [6, 0, 0], [6, 6, 0], [0, 6, 0],
+  [0, 0, 3], [6, 0, 3], [6, 6, 3], [0, 6, 3],
+  [0, 0, 6], [6, 0, 6], [6, 6, 6], [0, 6, 6],
+];
+const COLOUR_BOX_RED = [[0, 2, 1], [0, 3, 2], [0, 1, 5], [0, 5, 4], [3, 7, 6], [3, 6, 2], [0, 4, 7], [0, 7, 3], [1, 2, 6], [1, 6, 5]];
+const COLOUR_BOX_BLUE = [[4, 5, 9], [4, 9, 8], [7, 11, 10], [7, 10, 6], [4, 8, 11], [4, 11, 7], [5, 6, 10], [5, 10, 9], [8, 9, 10], [8, 10, 11]];
+
+/**
+ * @brief The authored colour source: one closed .ply whose 20 triangles each carry an rgb triplet.
+ *
+ * Triangles and not quads on purpose: libigl triangulates a polygonal ply face while the colour table
+ * keeps one row per *declared* face, so quads would pair each triangle with the wrong colour. Red is
+ * declared first, which is what fixes the channel order the assertions below read back.
+ */
+function colourPly() {
+  const header = "ply\nformat ascii 1.0\n"
+    + "element vertex 12\nproperty float x\nproperty float y\nproperty float z\n"
+    + "element face 20\nproperty list uchar int vertex_indices\n"
+    + "property uchar red\nproperty uchar green\nproperty uchar blue\n"
+    + "end_header\n";
+  const faces = (tris, rgb) => tris.map((tri) => `3 ${tri.join(" ")} ${rgb.join(" ")}`).join("\n") + "\n";
+  return header + COLOUR_BOX_VERTS.map((v) => v.join(" ")).join("\n") + "\n"
+    + faces(COLOUR_BOX_RED, [255, 0, 0]) + faces(COLOUR_BOX_BLUE, [0, 0, 255]);
+}
+
+/** @brief Little-endian float32 block of a glTF buffer (the format is fixed little endian). */
+function glbFloats(values) {
+  return Buffer.from(new Float32Array(values).buffer);
+}
+
+/** @brief Little-endian uint16 index block. */
+function glbUshorts(values) {
+  return Buffer.from(new Uint16Array(values).buffer);
+}
+
+/**
+ * @brief Wrap a glTF description and its buffer 0 in the .glb container (JSON chunk, then BIN chunk).
+ *
+ * The JSON chunk is space padded and the BIN chunk zero padded to a multiple of four, which is what
+ * the spec asks for and what the reader relies on when it locates the second chunk.
+ */
+function glbContainer(json, bin) {
+  const jsonBuf = Buffer.from(json, "utf8");
+  const jsonChunk = Buffer.concat([jsonBuf, Buffer.alloc((4 - (jsonBuf.length % 4)) % 4, 0x20)]);
+  const binChunk = Buffer.concat([bin, Buffer.alloc((4 - (bin.length % 4)) % 4, 0)]);
+  const header = Buffer.alloc(12);
+  header.writeUInt32LE(0x46546c67, 0); // "glTF"
+  header.writeUInt32LE(2, 4); // version
+  header.writeUInt32LE(12 + 8 + jsonChunk.length + 8 + binChunk.length, 8);
+  const jsonHead = Buffer.alloc(8);
+  jsonHead.writeUInt32LE(jsonChunk.length, 0);
+  jsonHead.writeUInt32LE(0x4e4f534a, 4); // "JSON"
+  const binHead = Buffer.alloc(8);
+  binHead.writeUInt32LE(binChunk.length, 0);
+  binHead.writeUInt32LE(0x004e4942, 4); // "BIN\0"
+  return Buffer.concat([header, jsonHead, jsonChunk, binHead, binChunk]);
+}
+
+/**
+ * @brief The same 6 mm cube as an authored .glb: y-up, one material per shell, both shells in one mesh.
+ *
+ * glTF measures height along +Y while the machine coats along +Z, so the box grows along +Y and spans
+ * -Z for depth; the colour reader is what turns it back into the heights the zones are written in. Two
+ * named materials instead of vertex colours, because the middle ring belongs to both shells and a
+ * per-vertex colour would blend a third channel out of the shared corners.
+ */
+function colourGlb() {
+  const verts = [
+    [0, 0, 0], [6, 0, 0], [6, 0, -6], [0, 0, -6],
+    [0, 3, 0], [6, 3, 0], [6, 3, -6], [0, 3, -6],
+    [0, 6, 0], [6, 6, 0], [6, 6, -6], [0, 6, -6],
+  ];
+  const lower = [
+    0, 3, 2, 0, 2, 1, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7,
+  ];
+  const upper = [
+    8, 9, 10, 8, 10, 11, 4, 5, 9, 4, 9, 8, 5, 6, 10, 5, 10, 9, 6, 7, 11, 6, 11, 10, 7, 4, 8, 7, 8, 11,
+  ];
+  const pos = glbFloats(verts.flat());
+  const lowerBin = glbUshorts(lower);
+  const upperBin = glbUshorts(upper);
+  const bin = Buffer.concat([lowerBin, upperBin, pos]);
+  const json = JSON.stringify({
+    asset: { version: "2.0" },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    meshes: [{
+      primitives: [
+        { attributes: { POSITION: 2 }, indices: 0, material: 0, mode: 4 },
+        { attributes: { POSITION: 2 }, indices: 1, material: 1, mode: 4 },
+      ],
+    }],
+    materials: [
+      { name: "red", pbrMetallicRoughness: { baseColorFactor: [0.9, 0.1, 0.1, 1] } },
+      { name: "blue", pbrMetallicRoughness: { baseColorFactor: [0.1, 0.1, 0.9, 1] } },
+    ],
+    buffers: [{ byteLength: bin.length }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: lowerBin.length },
+      { buffer: 0, byteOffset: lowerBin.length, byteLength: upperBin.length },
+      { buffer: 0, byteOffset: lowerBin.length + upperBin.length, byteLength: pos.length },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5123, count: lower.length, type: "SCALAR" },
+      { bufferView: 1, componentType: 5123, count: upper.length, type: "SCALAR" },
+      { bufferView: 2, componentType: 5126, count: verts.length, type: "VEC3", min: [0, 0, -6], max: [6, 6, 0] },
+    ],
+  });
+  return glbContainer(json, bin);
+}
+
 describe("end to end with a real HsBaSlicerRestServer", () => {
   if (!serverPath) {
     it("is skipped without a restapi build", { skip: "no HsBaSlicerRestServer binary (build with HSBA_BUILD_REST_API=ON or set HSBA_REST_SERVER)" }, () => {});
@@ -378,7 +532,9 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
       "max_concurrent_jobs = 1",
       "[upload]",
       `dir = ${uploadsDir}`,
-      "max_files = 4",
+      // Eight slots cover the sample model plus the coating runs of two files each (geometry plus colour
+      // source, .ply and .glb); the pool must not reclaim any of them mid-suite.
+      "max_files = 8",
       "max_file_mb = 32",
       "[paramstore]",
       "backend =",
@@ -514,6 +670,22 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
     assert.equal(response.status, 400);
     const payload = await response.json();
     assert.match(payload.message, /accepts no model file/);
+  });
+
+  it("rejects a colour part for a pipeline kind that declares no colour field", async () => {
+    // FDM takes a model part, so this request clears the first binding and fails on the second: the
+    // refusal is the point, and both uploaded files have to be gone again with it.
+    const form = new FormData();
+    form.set("config", new Blob(['{"layer_height": 0.2}'], { type: "application/json" }), "config.json");
+    form.set("model", new Blob([boxStl()], { type: "model/stl" }), "box.stl");
+    form.set("color", new Blob([colourPly()], { type: "model/ply" }), "box.ply");
+    const response = await fetch(`${consoleUrlOf()}/api/jobs/fdm`, { method: "POST", body: form });
+    assert.equal(response.status, 400);
+    const payload = await response.json();
+    assert.match(payload.message, /accepts no colour file/);
+
+    const uploads = await (await fetch(`${consoleUrlOf()}/api/uploads`)).json();
+    assert.equal(uploads.count, 0, JSON.stringify(uploads));
   });
 
   describe("slices the model the samples download", () => {
@@ -917,6 +1089,178 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
 
       const result = await fetch(`${consoleUrlOf()}/api/jobs/${accepted.id}/result`);
       assert.equal(result.status, 409);
+    });
+  });
+
+  /**
+   * Coating from two uploaded files: geometry from a plain .stl, colours from an authored .ply or .glb.
+   *
+   * This is the only case that runs the whole colour path in one real process — the multipart part
+   * reaches the upload pool, the reflected field gets the stored path, ColoredMesh reads it, and the
+   * exported masks are split per channel. The paired case without the colour file is what proves the
+   * second part (and nothing else) made that run possible: an .stl cannot carry a colour, so the
+   * pipeline has to refuse it.
+   */
+  describe("paints a coating run from an uploaded colour source", () => {
+    const zones = JSON.stringify([
+      { name: "lower", offset: 0.1, z_from: 0, z_to: 3, color: "#ff0000" },
+      { name: "upper", offset: 0.3, z_from: 3, z_to: 6, color: "#0000ff" },
+    ]);
+
+    /** @brief The coating request, minus the two paths the server fills in from the upload parts. */
+    const colourConfig = (outputPath, zonesJson = zones) => ({
+      model_name: "colourbox",
+      output_path: outputPath,
+      spray_pitch: 1,
+      spray_standoff: 2,
+      samples_per_turn: 16,
+      export_mask_images: 1,
+      zones_json: zonesJson,
+    });
+
+    /** @brief The mask directory the exporter derives from the program path it was given. */
+    const maskDirOf = (outputPath) => path.join(path.dirname(outputPath), `${path.basename(outputPath, ".txt")}_masks`);
+
+    it("splits the ink by channel from a second uploaded file", async () => {
+      const outputPath = toPosix(path.join(tempDir, "colour", "coating-colour.txt"));
+      await mkdir(path.dirname(outputPath), { recursive: true });
+      const ply = colourPly();
+      const form = new FormData();
+      form.set(
+        "config",
+        new Blob([JSON.stringify(colourConfig(outputPath))], { type: "application/json" }),
+        "config.json",
+      );
+      form.set("model", new Blob([boxStl()], { type: "model/stl" }), "box.stl");
+      form.set("color", new Blob([ply], { type: "model/ply" }), "box.ply");
+
+      const submit = await fetch(`${consoleUrlOf()}/api/jobs/coating`, { method: "POST", body: form });
+      const submitBody = await submit.text();
+      assert.equal(submit.status, 202, submitBody);
+      const accepted = JSON.parse(submitBody);
+
+      const job = await waitForTerminalJob(consoleUrlOf(), accepted.id);
+      assert.equal(job.state, "success", job.error_message);
+      assert.equal(job.output_path, outputPath);
+      assert.ok((await readFile(outputPath, "utf8")).length > 0, "the coating program is empty");
+
+      // Both files are the pool's, stored under one job directory, and the colour bytes survived the
+      // proxy unchanged.
+      const uploads = await (await fetch(`${consoleUrlOf()}/api/uploads`)).json();
+      const mine = uploads.uploads.filter((entry) => entry.job_id === accepted.id);
+      assert.equal(mine.length, 2, JSON.stringify(mine));
+      assert.deepEqual(local(mine.map((entry) => entry.file_name).sort()), ["box.ply", "box.stl"]);
+      assert.equal(path.dirname(mine[0].path), path.dirname(mine[1].path));
+      const stored = mine.find((entry) => entry.file_name === "box.ply");
+      assert.equal(await readFile(stored.path, "utf8"), ply);
+
+      // The two named colours became two channels beside the whole-part masks.
+      const maskDir = maskDirOf(outputPath);
+      assert.ok(existsSync(maskDir), `${maskDir} was not written`);
+      const dirs = readdirSync(maskDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort();
+      assert.deepEqual(dirs, ["ch00-ff0000", "ch01-0000ff"], JSON.stringify(dirs));
+      const manifest = JSON.parse(await readFile(path.join(maskDir, "channels.json"), "utf8"));
+      assert.deepEqual(local(manifest.channels.map((channel) => channel.name)), ["#ff0000", "#0000ff"]);
+      assert.deepEqual(local(manifest.channels.map((channel) => channel.dir)), dirs);
+      // Six levels at a 1 mm pitch over the 6 mm cube; each band paints its own three of them.
+      assert.deepEqual(local(manifest.channels.map((channel) => channel.levels)), [6, 6]);
+      assert.deepEqual(local(manifest.channels.map((channel) => channel.images)), [3, 3]);
+      for (const dir of dirs) {
+        const images = readdirSync(path.join(maskDir, dir)).filter((name) => name.endsWith(".png"));
+        assert.equal(images.length, 3, `${dir} holds ${images.length} images`);
+        const png = await readFile(path.join(maskDir, dir, images[0]));
+        assert.deepEqual([...png.subarray(1, 4)], [0x50, 0x4e, 0x47], `${images[0]} is not a PNG`);
+      }
+    });
+
+    /**
+     * @brief The upload path the docs promise for an authored .glb: same cube, inks named after the
+     * materials, and the binary has to survive the proxy byte for byte for the reader to see it at all.
+     *
+     * A server binary built without the optional cgltf reader refuses the extension by name; that answer
+     * is a build attribute rather than a regression, so the case skips on it instead of failing.
+     */
+    it("paints the same bands from an uploaded .glb", async (t) => {
+      const outputPath = toPosix(path.join(tempDir, "colour", "coating-glb.txt"));
+      await mkdir(path.dirname(outputPath), { recursive: true });
+      const glb = colourGlb();
+      const glbZones = JSON.stringify([
+        { name: "lower", offset: 0.1, z_from: 0, z_to: 3, color: "red" },
+        { name: "upper", offset: 0.3, z_from: 3, z_to: 6, color: "blue" },
+      ]);
+      const form = new FormData();
+      form.set(
+        "config",
+        new Blob([JSON.stringify(colourConfig(outputPath, glbZones))], { type: "application/json" }),
+        "config.json",
+      );
+      form.set("model", new Blob([boxStl()], { type: "model/stl" }), "box.stl");
+      form.set("color", new Blob([glb], { type: "model/gltf-binary" }), "box.glb");
+
+      const submit = await fetch(`${consoleUrlOf()}/api/jobs/coating`, { method: "POST", body: form });
+      const submitBody = await submit.text();
+      assert.equal(submit.status, 202, submitBody);
+      const accepted = JSON.parse(submitBody);
+
+      const job = await waitForTerminalJob(consoleUrlOf(), accepted.id);
+      const message = job.error_message || "";
+      if (job.state === "failed" && /colour source/.test(message) && !/\.glb/.test(message)) {
+        t.skip("this server binary has no glTF colour reader (built without cgltf)");
+        return;
+      }
+      assert.equal(job.state, "success", message);
+      assert.equal(job.output_path, outputPath);
+
+      // Multipart kept every byte of the container, so the reader was handed the file the test built.
+      const uploads = await (await fetch(`${consoleUrlOf()}/api/uploads`)).json();
+      const mine = uploads.uploads.filter((entry) => entry.job_id === accepted.id);
+      assert.deepEqual(local(mine.map((entry) => entry.file_name).sort()), ["box.glb", "box.stl"]);
+      const stored = mine.find((entry) => entry.file_name === "box.glb");
+      assert.ok(stored, `no stored .glb among ${JSON.stringify(mine)}`);
+      assert.ok((await readFile(stored.path)).equals(glb), "the proxy changed the uploaded bytes");
+
+      // The materials became the ink names the zones asked for, one band per shell like the .ply run.
+      const maskDir = maskDirOf(outputPath);
+      assert.ok(existsSync(maskDir), `${maskDir} was not written`);
+      const dirs = readdirSync(maskDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort();
+      assert.deepEqual(dirs, ["ch00-red", "ch01-blue"], JSON.stringify(dirs));
+      for (const dir of dirs) {
+        const images = readdirSync(path.join(maskDir, dir)).filter((name) => name.endsWith(".png"));
+        assert.equal(images.length, 3, `${dir} holds ${images.length} images`);
+      }
+      const manifest = JSON.parse(await readFile(path.join(maskDir, "channels.json"), "utf8"));
+      assert.deepEqual(local(manifest.channels.map((channel) => channel.name)), ["red", "blue"]);
+      assert.deepEqual(local(manifest.channels.map((channel) => channel.images)), [3, 3]);
+    });
+
+    it("refuses the same zones when no colour file came along", async () => {
+      const outputPath = toPosix(path.join(tempDir, "colour", "coating-nocolour.txt"));
+      const form = new FormData();
+      form.set(
+        "config",
+        new Blob([JSON.stringify(colourConfig(outputPath))], { type: "application/json" }),
+        "config.json",
+      );
+      form.set("model", new Blob([boxStl()], { type: "model/stl" }), "box.stl");
+
+      const submit = await fetch(`${consoleUrlOf()}/api/jobs/coating`, { method: "POST", body: form });
+      const submitBody = await submit.text();
+      assert.equal(submit.status, 202, submitBody);
+      const job = await waitForTerminalJob(consoleUrlOf(), JSON.parse(submitBody).id);
+      assert.equal(job.state, "failed", JSON.stringify(job));
+      // Not a silent colourless run: the zone asked for a colour and the only source on hand is an
+      // .stl, which cannot hold one.
+      assert.match(job.error_message, /colour source/, job.error_message);
+      assert.match(job.error_message, /\.obj/, job.error_message);
+      assert.equal(job.output_path, "");
+      assert.ok(!existsSync(outputPath), `${outputPath} exists although the run failed`);
+      assert.ok(!existsSync(maskDirOf(outputPath)), "masks were written for a run that never resolved a colour");
     });
   });
 
