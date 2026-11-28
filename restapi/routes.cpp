@@ -23,6 +23,7 @@
 
 #include "DllHsBaSlicer/geometry_export.h"
 #include "DllHsBaSlicer/initialize.h"
+#include "DllHsBaSlicer/model_preprocess.h"
 #include "DllHsBaSlicer/param_store_pipeline.h"
 #include "DllHsBaSlicer/version_info.h"
 
@@ -49,6 +50,13 @@ struct HealthView
 {
     std::string status;            ///< Always "ok" while the process is serving.
     long long uptime_seconds = 0;  ///< Seconds since the server started listening.
+    /// @brief Whether this binary can evaluate text CSG scripts at all.
+    ///
+    /// A build attribute rather than a runtime state: the DRAW bridge is resolved OFF by
+    /// HSBA_ENABLE_TEXT_CSG=AUTO for any REST build, so posting a custom pipeline that carries a CSG
+    /// script cannot work here. Callers read this to skip that feature instead of filing a failing
+    /// job.
+    bool text_csg = false;
 };
 
 /** @brief Serializable pipeline-kind list item. */
@@ -326,7 +334,9 @@ void HandleHealth(const Request& req, Response& res, const Ctx& ctx)
 {
     const DataFormat fmt = TargetFormat(req, ctx.cfg);
     const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - ctx.start);
-    ReplyValue(res, 200, HealthView{"ok", static_cast<long long>(uptime.count())}, fmt, "Health");
+    // No allocation and no interpreter touched, so it is safe to answer this on every poll.
+    ReplyValue(res, 200,
+               HealthView{"ok", static_cast<long long>(uptime.count()), HsBaTextCsgAvailable() == 1}, fmt, "Health");
 }
 
 void HandleVersion(const Request& req, Response& res, const Ctx& ctx)
@@ -1266,6 +1276,15 @@ int RunServer(const ServerConfig& cfg)
     }
 
     initialize();
+
+    // Both halves of the point: a posted CSG script is refused rather than evaluated, and the
+    // refusal is visible before anyone has to discover it through a failed job.
+    if (HsBaTextCsgAvailable() != 1)
+    {
+        std::fprintf(stderr, "text CSG: compiled out of this build (HSBA_ENABLE_TEXT_CSG=OFF via AUTO"
+                             " because HSBA_BUILD_REST_API=ON); custom pipelines that call"
+                             " HsBa.buildCsgModel will fail\n");
+    }
 
     std::string tls_problem;
     std::unique_ptr<httplib::Server> server = MakeHttpServer(cfg, tls_problem);

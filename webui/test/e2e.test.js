@@ -928,9 +928,31 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
    * that can describe its own part. Every case asserts numbers that only the shape itself can
    * produce (volume, bounding box, layer count), because "the job said success and wrote bytes"
    * would still hold if the CSG step had silently been skipped.
+   *
+   * A REST server build compiles the DRAW bridge out by default, so these cases skip instead of
+   * running: `text_csg` on the probe is the build's own answer, which keeps a skip from masking a
+   * regression in a build that does have the feature.
    */
   describe("builds models from text CSG", () => {
     const CSG_SCRIPT = sampleScript("Custom/scripts/my_csg_pipeline.lua");
+
+    /** @brief Cached answer of the server's capability probe (see the suite doc comment). */
+    let textCsgSupported;
+    async function serverSupportsTextCsg() {
+      if (textCsgSupported === undefined) {
+        const health = await fetch(`${consoleUrlOf()}/api/health`);
+        textCsgSupported = (await health.json()).text_csg === true;
+      }
+      return textCsgSupported;
+    }
+
+    /** @brief Skip the calling case when this server binary has no Tcl interpreter to run the script. */
+    async function requireTextCsg(t) {
+      if (await serverSupportsTextCsg())
+        return true;
+      t.skip("text CSG is compiled out of this server build (HSBA_ENABLE_TEXT_CSG resolved to OFF)");
+      return false;
+    }
 
     /**
      * @brief Submit one custom job that builds its model from the given CSG text.
@@ -984,7 +1006,8 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
       return job;
     }
 
-    it("slices a CSG box into the gcode it reports", async () => {
+    it("slices a CSG box into the gcode it reports", async (t) => {
+      if (!(await requireTextCsg(t))) return;
       // 12 mm tall at 2 mm layers (first layer 2 mm) is 1 + ceil(10 / 2) layers, and a 60x40x12
       // box is exactly 28800 mm^3 - so both the shape and the layering are pinned down.
       const { id, outputPath } = await submitCsgJob("plate", "box result 60 40 12");
@@ -1026,7 +1049,8 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
       assert.ok((await result.text()).length > 0, "an inline answer for a written file was empty");
     });
 
-    it("fuses the primitives a CSG script describes", async () => {
+    it("fuses the primitives a CSG script describes", async (t) => {
+      if (!(await requireTextCsg(t))) return;
       // A 60x40x3 plate plus a cylinder r=8 h=12 stood on top of it: the fuse has to reach 15 mm
       // and carry both volumes (7200 + pi*64*12). A script that only ran the first command, or a
       // boolean that silently dropped an operand, lands on a different number.
@@ -1041,7 +1065,8 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
       assert.deepEqual(header.size, [60, 40, 15]);
     });
 
-    it("does not let one job read the shapes another job left behind", async () => {
+    it("does not let one job read the shapes another job left behind", async (t) => {
+      if (!(await requireTextCsg(t))) return;
       // DRAW keeps every named shape of a script in one process wide bank. If a finished call
       // released them, a later script naming one of them has nothing to resolve and must fail;
       // a regression here turns this into a green run over someone else's geometry.
@@ -1052,7 +1077,8 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
       await assertRejectedJob(second.id, second.outputPath);
     });
 
-    it("fails a job whose CSG script does not run", async () => {
+    it("fails a job whose CSG script does not run", async (t) => {
+      if (!(await requireTextCsg(t))) return;
       const { id, outputPath } = await submitCsgJob("broken", "thisCommandDoesNotExist 1 1 1");
       const job = await assertRejectedJob(id, outputPath);
       // A typo is not a missing feature: the message must not be the one a build without the
