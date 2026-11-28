@@ -6,11 +6,11 @@ This document describes three additions to DllHsBaSlicer for graphical hosts. To
 | --- | --- | --- |
 | Structured progress stages | `progress_stage.h` | Progress arrives as mutable English text; a GUI needs a stable enumeration and identifier for colouring, timelines and i18n |
 | Layer geometry snapshots | `geometry_export.h` | Contours / infill / support cross-sections only exist inside the pipeline, so a GUI cannot draw per-layer previews |
-| Job handles and cancellation | `job_control.h` | The nine synchronous entries block the calling thread, the historical "async" entries blocked it as well, and neither could be stopped midway |
+| Job handles and cancellation | `job_control.h` | The eleven synchronous entries block the calling thread, the historical "async" entries blocked it as well, and neither could be stopped midway |
 
 The three capabilities interlock: the stage enumeration expresses the cancelled state, and the job handle reports both the stage and the geometry id back to the host.
 
-> Prerequisite: [DllHsBaSlicer Module](./README.md). The signatures and configuration fields of the nine `HsBaRun*Pipeline` entries are not repeated here.
+> Prerequisite: [DllHsBaSlicer Module](./README.md). The signatures and configuration fields of the eleven `HsBaRun*Pipeline` entries are not repeated here.
 
 ## ABI Change Notice (read before upgrading)
 
@@ -70,8 +70,16 @@ Identifiers and labels are **API surface**: they are only ever added, never renu
 | 16 | `HSBA_STAGE_EXPORT` | `export` | Exporting |
 | 17 | `HSBA_STAGE_DONE` | `done` | Complete |
 | 18 | `HSBA_STAGE_CANCELLED` | `cancelled` | Cancelled |
+| 19 | `HSBA_STAGE_ALIGN` | `scan.align` | Aligning scan |
+| 20 | `HSBA_STAGE_REMESH` | `scan.remesh` | Remeshing scan |
+| 21 | `HSBA_STAGE_STOCK` | `stock.compute` | Computing stock |
+| 22 | `HSBA_STAGE_TOOLPATH` | `toolpath.start` | Generating cut path |
+| 23 | `HSBA_STAGE_ZONE` | `zone.partition` | Partitioning zones |
+| 24 | `HSBA_STAGE_SPRAY` | `spray.start` | Generating spray path |
 
 Enumeration values outside the declared range (an out-of-range integer from an older host, for instance) always render as `"unknown"` / `"Unknown"`.
+
+> **`path.start` and `toolpath.start` are not the same thing**: values 19-24 were added for the two post-processing pipelines. The label of `HSBA_STAGE_TOOLPATH` is `Generating cut path`, whereas the pre-existing `HSBA_STAGE_PATH` (14) happens to carry the label `Generating tool path`. The text `"Generating tool path"` now resolves through the exact table to `TOOLPATH`; labels are output-only and never take part in classification, so an older host's colour mapping keeps working.
 
 ### Matching rules
 
@@ -79,13 +87,14 @@ Classification first normalises the text without allocating: trailing `.` and sp
 
 | Prefix | Stage | Why it exists |
 | --- | --- | --- |
-| `Slicing bead` / `Slicing sheet` / `Slicing layer` | `SLICING_LAYER` | Each process words its per-layer tick differently |
+| `Slicing bead` / `Slicing sheet` / `Slicing layer` / `Slicing coating` | `SLICING_LAYER` | Each process words its per-layer tick differently |
 | `Exporting` | `EXPORT` | The tail carries a script or package name |
 | `Writing ` | `WRITE_FILE` | The tail carries a file name |
 | `Support disabled` | `SUPPORT_DISABLED` | Parenthetical qualifier |
 | `Loading model` | `LOAD_MODEL` | The tail carries a model name |
 | `Pipeline complete` | `DONE` | The tail carries elapsed time |
 | `Cancelled` | `CANCELLED` | The tail carries the reason |
+| `Aligning scan` / `Scan aligned` / `Remeshing scan` / `Computing machining stock` / `Machining stock computed` / `Generating tool path` / `Tool path generated` / `Partitioning zones` / `Zones partitioned` / `Generating spray path` / `Spray path generated` | `ALIGN` / `REMESH` / `STOCK` / `TOOLPATH` / `ZONE` / `SPRAY` | The post-processing pipelines report a start and a completion text per stage |
 
 > **Text from a `custom` (Lua) pipeline is almost always classified as `UNKNOWN`**: what the script reports is the host's own choice. To get stage semantics for a GUI, reuse one of the English texts from the table above inside the Lua script, or drive the progress bar from `HsBaJobGetProgress` percentages only.
 
@@ -166,7 +175,7 @@ if (job) {
 
 ### The unified result view
 
-`HsBaJobResultView_t` is the common shape of the nine per-kind result structs (defined in `pipelinetypes/pipeline_types.h`); its strings are `malloc`-allocated:
+`HsBaJobResultView_t` is the common shape of the eleven per-kind result structs (defined in `pipelinetypes/pipeline_types.h`); its strings are `malloc`-allocated:
 
 ```c
 typedef struct HsBaJobResultView {
@@ -198,6 +207,8 @@ Cancellation is **cooperative**: `HsBaCancelJob` only sets an internal atomic fl
 | SLS / SLM / LOM / TDP | After the slicing loop |
 | WAAM | After the slicing loop, before the robot path |
 | Custom / FileTransfer | Once before the Lua call (or transfer) and once after it returns |
+| MACHINE | Inside the per-level tool-path loop (between levels), and after planning but before writing the file |
+| COATING | Inside the per-level slicing loop, after each zone's gun path, and after the preview capture but before writing |
 
 So **a single long step cannot be interrupted**: mesh loading (`HsBaLoadModel`), one Lua callback, or a zip compression must finish first. Across the C ABI the cancellation is expressed by the `"Cancelled"` prefix in `error_message` (the result structs have no state field); the job machinery turns that into `HSBA_JOB_CANCELLED` and the REST layer into the `cancelled` state.
 
@@ -240,7 +251,7 @@ Coordinates are in millimetres and `xy` is a flat array of length `2 * point_cou
 
 ### The continuous toolpath
 
-Per-layer rings are a cross-section: they say where a layer is, not in which order the machine visited it, and nothing in them connects one layer to the next. A run that extrudes one uninterrupted line (a spiral / vase run) additionally stores that line as a real 3D polyline, raised per point by its own `z`. Only `spiral_mode = 1` in the config of **FDM, TDP or WAAM** writes it; SLS, SLM, LOM, SLA and every non-spiral run leave the path empty, which `HsBaGeometryPathPointCount()` reports as 0 and `HsBaGetGeometryPath()` answers with a failure return. A polyline has no `closed` flag: it is one sequence of segments, and the caller draws the straight lines between consecutive points because those lines are what the nozzle travelled.
+Per-layer rings are a cross-section: they say where a layer is, not in which order the machine visited it, and nothing in them connects one layer to the next. A run that extrudes one uninterrupted line (a spiral / vase run) additionally stores that line as a real 3D polyline, raised per point by its own `z`. Only `spiral_mode = 1` in the config of **FDM, TDP or WAAM** writes it; SLS, SLM, LOM, SLA and every non-spiral run leave the path empty, which `HsBaGeometryPathPointCount()` reports as 0 and `HsBaGetGeometryPath()` answers with a failure return. The two post-processing pipelines have no spiral switch: **MACHINE stores the whole tool path and COATING the whole gun path**, so `capture_geometry != 0` always yields a polyline (the path is their only product). A polyline has no `closed` flag: it is one sequence of segments, and the caller draws the straight lines between consecutive points because those lines are what the nozzle travelled.
 
 The path is exported with the same single-`malloc` contract as a layer (one `HsBaFreeGeometryPath()` call, no individual frees), and it lives in the same snapshot: retaining or releasing the snapshot keeps the path alive with it, and recycling the snapshot drops both together.
 
@@ -251,6 +262,8 @@ The path is exported with the same single-`malloc` contract as a layer (one `HsB
 | FDM | Part contours (including holes) | Infill lines | Support cross-sections |
 | SLA | Exposure contours | **Layer 0 only**: floor / raft; every other layer is empty | Support cross-sections |
 | SLS / SLM / LOM / TDP / WAAM | Layer contours | Empty (`fill_count == 0`) | Empty (`support_count == 0`) |
+| MACHINE | Target CAD cross-section (nominal size) | The material band to be ground away on that level | Empty (`support_count == 0`) |
+| COATING | Plating envelope in PLATING mode, otherwise the part contour | The zone masks in effect on that level | Empty (`support_count == 0`) |
 | Custom / FileTransfer | No snapshot, `geometry_id` is always 0 | — | — |
 
 ### Memory ownership
@@ -297,7 +310,7 @@ The snapshot is taken **before** the exporter runs, from the same contours the e
 | Symptom | Cause and handling |
 | --- | --- |
 | `HsBaGeometryLayerCount(id)` returns 0 although the job succeeded | `capture_geometry` was 0 at submission, or the snapshot was recycled by the pool (preview fewer jobs, or `Retain` first) |
-| `HsBaGeometryPathPointCount(id)` returns 0 although the layer count is above 0 | The run was not a spiral one (`spiral_mode = 0`), or the pipeline has no such field (SLS / SLM / LOM / SLA); only layers are stored then |
+| `HsBaGeometryPathPointCount(id)` returns 0 although the layer count is above 0 | The run was not a spiral one (`spiral_mode = 0`), or the pipeline has no continuous-path notion (SLS / SLM / LOM / SLA); only layers are stored then. MACHINE / COATING always store a polyline once captured, so a 0 there means `capture_geometry` was off |
 | The Cancel button "does not take effect immediately" | Cooperative cancellation only fires at stage/layer checkpoints; the step in progress is mesh loading or one Lua callback |
 | A cancelled job reads an empty result | `HsBaJobCopyResult` was called before waiting; call `HsBaWaitJob` first, or read only inside `on_done` |
 | `error_message` starts with `Cancelled` yet the job is reported as failed | The result structs have no state field, so a synchronous entry can only signal cancellation by prefix; use `HsBaJobGetState` or the REST `state` |
@@ -310,14 +323,20 @@ The snapshot is taken **before** the exporter runs, from the same contours the e
 tests/GuiApi/progress_stage_test.cpp   -> gui_progress_stage_test    Text-to-enum coverage, normalising, out-of-range fallback
 tests/GuiApi/geometry_store_test.cpp   -> gui_geometry_store_test    Slot mapping, LRU limit, reference counting, empty capture, continuous path round-trip
 tests/GuiApi/job_control_test.cpp      -> gui_job_control_test       Non-blocking submit, cancellation state machine, callback thread, geometry read-back
+tests/GuiApi/machine_pipeline_test.cpp -> gui_machine_pipeline_test  Subtractive run end to end: defaults, tool-path geometry, cancellation, capture
+tests/GuiApi/coating_pipeline_test.cpp -> gui_coating_pipeline_test  Coating run end to end: zone table, masks, robot brand, export script
 ```
 
-The three targets are defined by the `if(TARGET DllHsBaSlicer)` section of `tests/CMakeLists.txt`: `gui_progress_stage_test` and `gui_job_control_test` link the exported DllHsBaSlicer, while `gui_geometry_store_test` compiles the internal `DllHsBaSlicer/geometry_store.cpp` straight into the test (the snapshot pool is not part of the C ABI, so a snapshot cannot be constructed through the DLL) and defines `HSBA_SLICER_EXPORTS` so the export macro compiles as dllexport.
+The five targets are defined by the `if(TARGET DllHsBaSlicer)` section of `tests/CMakeLists.txt`: `gui_progress_stage_test`, `gui_job_control_test` and the two post-processing pipeline tests link the exported DllHsBaSlicer, while `gui_geometry_store_test` compiles the internal `DllHsBaSlicer/geometry_store.cpp` straight into the test (the snapshot pool is not part of the C ABI, so a snapshot cannot be constructed through the DLL) and defines `HSBA_SLICER_EXPORTS` so the export macro compiles as dllexport.
+
+Each post-processing pipeline additionally has a `_single_thread` ctest entry: the very same executable re-run with `HSBA_PIPELINE_THREADS=1`, which is the serial-path regression for the parallel leveling and spraying loops. The cases use fixed temporary file names, so those two entries are `RUN_SERIAL`.
 
 The geometry case of `gui_job_control_test` needs a real mesh and only runs when the `HSBA_SAMPLE_MODEL` environment variable is set; the other cases use "model file does not exist" as a deterministic fixture and need no model data.
 
 ## Integration Guides
 
-- **[DllHsBaSlicer Module](./README.md)** — The nine pipeline entries and every configuration field
+- **[DllHsBaSlicer Module](./README.md)** — The eleven pipeline entries and every configuration field
 - **[Qt / wxWidgets Desktop Integration](./qt_wxwidgets_integration.md)** — Wiring job handles into signal/slot or `CallAfter`
 - **[Unity / Unreal Engine Integration](./game_engine_integration.md)** — P/Invoke struct layout for the new tail fields
+- **[Subtractive Post-Processing Pipeline (MACHINE)](./machine_pipeline.md)** — Stage sequence and tool-path geometry rules
+- **[Coating Post-Processing Pipeline (COATING)](./coating_pipeline.md)** — Zone table, gun-path geometry and mask images

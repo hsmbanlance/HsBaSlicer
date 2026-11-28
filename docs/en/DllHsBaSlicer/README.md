@@ -44,6 +44,8 @@ All public headers are exported to `include/HsBaSlicer/` in the install tree.
 | `lom_pipeline.h` | LOM laminated-object full-pipeline interface |
 | `tdp_pipeline.h` | 3DP binder-jetting full-pipeline interface |
 | `waam_pipeline.h` | WAAM arc-additive (robot) full-pipeline interface |
+| `machine_pipeline.h` | Subtractive post-processing pipeline (scan alignment → stock → 2.5D tool path) |
+| `coating_pipeline.h` | Paint/plating post-processing pipeline (zones → conformal gun path → robot program / masks) |
 | `file_transfer_pipeline.h` | File transfer pipeline interface (sync/async) |
 | `param_store_pipeline.h` | Process-parameter store pipeline interface (save/load) |
 | `config_json_pipeline.h` | Reflection-driven PipelineConfig ↔ JSON codec (default JSON, encode, decode) |
@@ -119,9 +121,12 @@ count depends on the kernel's deflection settings.
 
 #### Text CSG (OCCT DRAW)
 
-When OpenCASCADE is built with its Draw module (vcpkg feature `opencascade[tcl]`), a B-Rep model can
-be defined by a *text* CSG script instead of a file. Scripts are not sandboxed: the interpreter is a
-full Tcl one, so only scripts from a trusted source should be passed.
+When OpenCASCADE is built with its Draw module (vcpkg feature `text-csg`, which adds the port
+feature `opencascade[tcl]`), a B-Rep model can be defined by a *text* CSG script instead of a file.
+Scripts are not sandboxed: the interpreter is a full Tcl one, so only scripts from a trusted source
+should be passed. That is also why the feature is compiled out of the REST server build —
+`HSBA_ENABLE_TEXT_CSG` defaults to `AUTO`, which resolves to off there, and a request body is not a
+trusted source. `HsBaTextCsgAvailable()` reports the build state either way.
 
 ```c
 int   HsBaTextCsgAvailable(void);                                              // 1 if HsBaBuildCsgModel can succeed
@@ -517,7 +522,7 @@ void HsBaFreeParamStoreResult(HsBaParamStoreResult_t* result);
 
 | Parameter | Description |
 | --- | --- |
-| `kind` | Config type `HsBaPipelineKind` (FDM/SLA/SLS/SLM/LOM/TDP/WAAM/CUSTOM/FILETRANSFER); must match the struct `config` points to |
+| `kind` | Config type `HsBaPipelineKind` (FDM/SLA/SLS/SLM/LOM/TDP/WAAM/CUSTOM/FILETRANSFER/MACHINE/COATING); must match the struct `config` points to |
 | `table` | Target table name; `NULL` or `""` derives the default table from `kind` (e.g. `hsba_param_fdm`) |
 | `key` | Business-unique key (e.g. a template name); must not be `NULL` |
 | `config` / `out_config` | Pointer to the corresponding `HsBa*PipelineConfig_t` struct; for reads, initialize it with `HsBa*ConfigDefault()` first |
@@ -679,6 +684,77 @@ HsBaFreeCustomPipelineResult(&r);
 
 The pipeline definition itself (stage order, operation combination) stays inside the Lua script — Proto only carries the script path / inline source plus the model and output inputs, which is why `custom_pipe_config` has far fewer fields than the FDM/SLA/SLS messages. The `pipeline_lua_source` field can ship a whole workflow, enabling file-free deployments.
 
+### Subtractive Post-Processing Pipeline
+
+Subtractive post-processing: the scan of the printed part is compared against the target CAD, the band of material that has to be ground away is derived, and a 2.5D tool path is generated level by level. The stage logic lives in `LibHsBaSlicer/Pipeline/machine_pipeline.hpp`; see **[machine_pipeline.md](./machine_pipeline.md)** for the full contract.
+
+```c
+HsBaMachinePipelineConfig_t HsBaCreateDefaultMachineConfig(void);
+
+HsBaMachinePipelineResult_t HsBaRunMachinePipeline(const HsBaMachinePipelineConfig_t* config,
+                                                   HsBaMachineProgressCallback callback, void* user_data);
+
+void HsBaRunMachinePipelineAsync(const HsBaMachinePipelineConfig_t* config,
+                                 HsBaMachineProgressCallback callback, void* user_data,
+                                 HsBaMachineResultCallback result_callback, void* result_user_data);
+
+void HsBaFreeMachinePipelineResult(HsBaMachinePipelineResult_t* result);
+```
+
+#### Configuration Fields
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `model_name` / `model_path` | NULL | Pool name / file of the target (finished) model; the pool name wins. `model_path` is also where a REST upload lands |
+| `scan_name` / `scan_path` | NULL | Pool name / file (XYZ, VDB, PLY) of the measured point cloud; without it only the nominal allowance is ground |
+| `stock_allowance` | 0.2 | Surface allowance left after grinding (mm) |
+| `layer_height` | 0.3 | Cut depth per level (mm); grinding has no special first layer |
+| `cutter_diameter` / `stepover` | 6.0 / 2.0 | Cutter diameter / stepover (mm); stepover is clamped to at most the tool radius |
+| `strategy` | `HSBA_MACHINE_RING` | RING (inward offset contours) / ZIGZAG (45° raster) |
+| `axis` | `HSBA_MACHINE_AXIS_Z` | Sectioning normal: Z / X / Y |
+| `voxel_size` / `outlier_k` | 0.0 / 0 | Remesh voxel edge (0 = estimated) / neighbour count for outlier rejection (0 = none) |
+| `output_path` | NULL | Tool-path file (.nc/.gcode); with NULL, `<model_name>_machine.nc` is used |
+| `post_process_lua_script` | NULL | **Inline Lua source text** used to inject CAM semantics such as M3/M5/M6/G43 |
+
+> `scan_point_count` / `removed_volume` in the result describe what this run planned, and `output_path` is the tool-path file (there is no `export_path`).
+> Builds without a point-cloud backend (`HSBA_COPL=OFF` or no OpenVDB) can still serialize and submit; they only return a NotSupported-class error once a scan is actually supplied.
+
+### Coating Post-Processing Pipeline
+
+Non-subtractive post-processing: the part is partitioned by height, a conformal continuous gun path is generated, and per-level zone mask images can be written alongside. A zone may also name a colour, in which case the face colours of the colour source (.obj+MTL / .ply) are split into one mask stack per channel. The stage logic lives in `LibHsBaSlicer/Pipeline/coating_pipeline.hpp`; see **[coating_pipeline.md](./coating_pipeline.md)** for the full contract.
+
+```c
+HsBaCoatingPipelineConfig_t HsBaCreateDefaultCoatingConfig(void);
+
+HsBaCoatingPipelineResult_t HsBaRunCoatingPipeline(const HsBaCoatingPipelineConfig_t* config,
+                                                   HsBaCoatingProgressCallback callback, void* user_data);
+
+void HsBaRunCoatingPipelineAsync(const HsBaCoatingPipelineConfig_t* config,
+                                 HsBaCoatingProgressCallback callback, void* user_data,
+                                 HsBaCoatingResultCallback result_callback, void* result_user_data);
+
+void HsBaFreeCoatingPipelineResult(HsBaCoatingPipelineResult_t* result);
+```
+
+#### Configuration Fields
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `model_name` / `model_path` | NULL | Pool name / file of the part; the pool name wins |
+| `mode` | `HSBA_COAT_PAINT` | PAINT (spray) / PLATING (contours grow with thickness) / INKJET_MASK (printing, masks forced on) |
+| `coat_thickness` | 0.02 | Nominal coating thickness (mm) |
+| `zones_json` | NULL | `[{"name":..,"offset":..,"z_from":..,"z_to":..,"color":..}]`; NULL = whole part, malformed entries are skipped |
+| `color_source_path` | NULL | colour source (.obj with its .mtl, a coloured .ply, or a coloured .glb/.gltf where cgltf is installed); falls back to `model_path` when NULL |
+| `spray_pitch` / `spray_standoff` | 4.0 / 20.0 | Gun-path level spacing / stand-off (mm) |
+| `spray_axis` | `HSBA_MACHINE_AXIS_Z` | Gun approach axis: Z / X / Y |
+| `samples_per_turn` | 64 | Resampled points per turn (>= 3) |
+| `robot_brand` | NULL | `ABB` / `KUKA` / `FANUC` (case-insensitive); unrecognized values fall back to ABB |
+| `output_path` | NULL | Robot program path; with NULL, `<model_name>_coating.txt` is used |
+| `export_mask_images` | 1 | 1 = write `layer_%04d.png` per level into `<stem>_masks/` next to the program |
+| `export_lua_script` | NULL | Lua export script **file path**; it must define `export_coating()` |
+
+> The result's `zone_count` / `coat_volume` / `mask_dir` report the effective zone count, the coating volume budget and the mask directory; `mask_dir` is `NULL` when no masks were written. `color_channel_count` reports how many colour-channel stacks were written under `mask_dir` (0 for a colourless run).
+
 ### Proto Serialization Conversion
 
 Bidirectional conversion between C structs and Protobuf serialized bytes, suitable for cross-process / cross-language communication. All output buffers are allocated with `malloc`; the caller is responsible for `free`.
@@ -732,6 +808,18 @@ int HsBaFileTransferConfigToProtoBytes(const HsBaFileTransferPipelineConfig_t* c
 int HsBaFileTransferResultFromProtoBytes(const void* proto_data, int proto_size, HsBaFileTransferPipelineResult_t* result);
 int HsBaFileTransferResultToProtoBytes(const HsBaFileTransferPipelineResult_t* result, void** out_data, int* out_size);
 
+// Subtractive post-processing
+int HsBaMachineConfigFromProtoBytes(const void* proto_data, int proto_size, HsBaMachinePipelineConfig_t* config);
+int HsBaMachineConfigToProtoBytes(const HsBaMachinePipelineConfig_t* config, void** out_data, int* out_size);
+int HsBaMachineResultFromProtoBytes(const void* proto_data, int proto_size, HsBaMachinePipelineResult_t* result);
+int HsBaMachineResultToProtoBytes(const HsBaMachinePipelineResult_t* result, void** out_data, int* out_size);
+
+// Coating post-processing
+int HsBaCoatingConfigFromProtoBytes(const void* proto_data, int proto_size, HsBaCoatingPipelineConfig_t* config);
+int HsBaCoatingConfigToProtoBytes(const HsBaCoatingPipelineConfig_t* config, void** out_data, int* out_size);
+int HsBaCoatingResultFromProtoBytes(const void* proto_data, int proto_size, HsBaCoatingPipelineResult_t* result);
+int HsBaCoatingResultToProtoBytes(const HsBaCoatingPipelineResult_t* result, void** out_data, int* out_size);
+
 // Custom Lua pipeline
 int HsBaCustomConfigFromProtoBytes(const void* proto_data, int proto_size, HsBaCustomPipelineConfig_t* config);
 int HsBaCustomConfigToProtoBytes(const HsBaCustomPipelineConfig_t* config, void** out_data, int* out_size);
@@ -748,9 +836,11 @@ void HsBaFreeTdpConfigStrings(HsBaTdpPipelineConfig_t* config);
 void HsBaFreeWaamConfigStrings(HsBaWaamPipelineConfig_t* config);
 void HsBaFreeFileTransferConfigStrings(HsBaFileTransferPipelineConfig_t* config);
 void HsBaFreeCustomConfigStrings(HsBaCustomPipelineConfig_t* config);
+void HsBaFreeMachineConfigStrings(HsBaMachinePipelineConfig_t* config);
+void HsBaFreeCoatingConfigStrings(HsBaCoatingPipelineConfig_t* config);
 ```
 
-> Proto message definitions are in the `proto/` directory (`fdm_pipeline.proto`, `sla_pipeline.proto`, `sls_pipeline.proto`, `slm_pipeline.proto`, `lom_pipeline.proto`, `tdp_pipeline.proto`, `waam_pipeline.proto`, `file_transfer_pipeline.proto`, `custom_pipeline.proto`), with multi-language output support for C++/C#/Java/Python/PHP.
+> Proto message definitions are in the `proto/` directory (`fdm_pipeline.proto`, `sla_pipeline.proto`, `sls_pipeline.proto`, `slm_pipeline.proto`, `lom_pipeline.proto`, `tdp_pipeline.proto`, `waam_pipeline.proto`, `file_transfer_pipeline.proto`, `custom_pipeline.proto`, `machine_pipeline.proto`, `coating_pipeline.proto`), with multi-language output support for C++/C#/Java/Python/PHP.
 >
 > The strings produced by `HsBaCustomResultFromProtoBytes` are `malloc`'d as well; release them with `HsBaFreeCustomPipelineResult()` (Custom has no separate ResultStrings helper).
 >
@@ -893,7 +983,7 @@ typedef void (*HsBaResultCallback)(HsBaFdmPipelineResult_t result, void* user_da
 2. `gcode_content` / `export_path` (`output_path` for WAAM) / `error_message` inside result structs are allocated by the library and **must** be released with the matching `HsBaFree*PipelineResult()`;
 3. Version strings must be freed with `HsBaFreeVersionString()`;
 4. Model handles (`void*` returned by `HsBaLoadModel` / `HsBaGetModel` / `HsBaBoolean*` / `HsBaThickSolidModel`) must be released with `HsBaReleaseModelHandle()`;
-5. `pipeline_types.h` also provides DLL-independent inline initializers `HsBaFdmConfigDefault()` / `HsBaSlaConfigDefault()` / `HsBaSlsConfigDefault()` / `HsBaSlmConfigDefault()` / `HsBaLomConfigDefault()` / `HsBaTdpConfigDefault()` / `HsBaWaamConfigDefault()` / `HsBaFileTransferConfigDefault()`, handy for header-only scenarios (e.g. mirroring structs for P/Invoke);
+5. `pipeline_types.h` also provides DLL-independent inline initializers `HsBaFdmConfigDefault()` / `HsBaSlaConfigDefault()` / `HsBaSlsConfigDefault()` / `HsBaSlmConfigDefault()` / `HsBaLomConfigDefault()` / `HsBaTdpConfigDefault()` / `HsBaWaamConfigDefault()` / `HsBaFileTransferConfigDefault()` / `HsBaMachineConfigDefault()` / `HsBaCoatingConfigDefault()`, handy for header-only scenarios (e.g. mirroring structs for P/Invoke);
 6. Proto deserialization (`*FromProtoBytes`) allocates string fields with `malloc`—release them with the matching `HsBaFree*ConfigStrings()` (for Custom results use `HsBaFreeCustomPipelineResult()`); `*ToProtoBytes` output buffers (`out_data`) must be `free`'d by the caller;
 7. A submitted job handle (`HsBaJobHandle`) holds two references: the library reference is released automatically when the completion callback fires, and the caller **must** call `HsBaReleaseJob` once on its own reference; the three strings handed out by `HsBaJobCopyResult` are `malloc`-owned and released together via `HsBaFreeJobResultView()`;
 8. `HsBaGetLayerGeometry` returns one single `malloc`'d block, so every ring/coordinate pointer inside refers to it: **never `free` them individually** — call `HsBaFreeLayerGeometry()` exactly once. Snapshots themselves are reclaimed by the pool under the `HSBA_GEOMETRY_POOL_MAX` cap (default 4); to keep a preview alive longer, manage it with paired `HsBaRetainGeometrySnapshot()` / `HsBaReleaseGeometrySnapshot()` calls.
@@ -931,6 +1021,8 @@ int main(void)
 - **[Qt / wxWidgets Desktop Integration](./qt_wxwidgets_integration.md)** — CMake linking, worker threads, progress bars, signal-slot / CallAfter marshalling
 - **[GUI Support API](./gui_support_api.md)** — structured progress stages, layer geometry snapshots, job handles and cancellation
 - **[Unity / Unreal Engine Integration](./game_engine_integration.md)** — C# P/Invoke, UE ThirdParty module, Blueprint wrappers, per-platform packaging
+- **[Subtractive Post-Processing Pipeline (MACHINE)](./machine_pipeline.md)** — stage sequence, tool-path geometry rules and the Lua post-process entry
+- **[Coating Post-Processing Pipeline (COATING)](./coating_pipeline.md)** — zone table, gun-path geometry, mask images and the robot program
 
 ## Related Samples
 
@@ -943,5 +1035,7 @@ int main(void)
 - `samples/WAAM/` — WAAM arc-additive robot path export example
 - `samples/Custom/` — Fully Lua-script-defined pipeline example (FDM / SLA / inline script / async / Protobuf bytes)
 - `samples/CsgModel/` — Text CSG (OCCT DRAW) C ABI workflow: primitives, Tcl parameters, fuse/cut, handoff to the FDM pipeline and failure-reason probing
+- `samples/Machine/` — Subtractive post-processing example: nominal-allowance tool path, strategy and axis choice, async, Lua-injected CAM codes
+- `samples/Coating/` — Coating post-processing example: zone table, plating budget, robot brand, async and a custom export script
 - `android/` — Android JNI sample project
 - `ios/HsBaSlicerExample/` — iOS Swift bridging sample
