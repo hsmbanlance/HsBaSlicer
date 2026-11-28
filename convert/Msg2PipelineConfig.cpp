@@ -387,4 +387,78 @@ void MsgToWaamResult(const HsbaProto::waam_pipe_result& msg, HsBaWaamPipelineRes
     result->elapsed_seconds = msg.waam_pipe_result_elapsed_seconds();
 }
 
+void MsgToMachineConfig(const HsbaProto::machine_pipe_config& msg, HsBaMachinePipelineConfig_t* config)
+{
+    *config = HsBaMachineConfigDefault();
+
+    config->model_name = DupString(msg.machine_pipe_config_model_name());
+    config->model_path = DupString(msg.machine_pipe_config_model_path());
+    config->scan_name = DupString(msg.machine_pipe_config_scan_name());
+    config->scan_path = DupString(msg.machine_pipe_config_scan_path());
+
+    config->stock_allowance = msg.machine_pipe_config_stock_allowance();
+    config->layer_height = msg.machine_pipe_config_layer_height();
+    config->cutter_diameter = msg.machine_pipe_config_cutter_diameter();
+    config->stepover = msg.machine_pipe_config_stepover();
+
+    config->strategy = static_cast<HsBaMachineStrategy_t>(msg.machine_pipe_config_strategy());
+    config->axis = static_cast<HsBaMachineAxis_t>(msg.machine_pipe_config_axis());
+
+    config->voxel_size = msg.machine_pipe_config_voxel_size();
+    config->outlier_k = msg.machine_pipe_config_outlier_k();
+
+    config->output_path = DupString(msg.machine_pipe_config_output_path());
+    config->post_process_lua_script = DupString(msg.machine_pipe_config_post_process_lua_script());
+}
+
+void MsgToMachineResult(const HsbaProto::machine_pipe_result& msg, HsBaMachinePipelineResult_t* result)
+{
+    result->success = msg.machine_pipe_result_success() ? 1 : 0;
+    result->total_layers = msg.machine_pipe_result_total_layers();
+    result->output_path = DupString(msg.machine_pipe_result_output_path());
+    result->error_message = DupString(msg.machine_pipe_result_error_message());
+    result->elapsed_seconds = msg.machine_pipe_result_elapsed_seconds();
+    result->scan_point_count = msg.machine_pipe_result_scan_point_count();
+    result->removed_volume = msg.machine_pipe_result_removed_volume();
+    // The proto carries no snapshot id: a decoded result never owns a geometry snapshot.
+    result->geometry_id = 0;
+}
+
+void MsgToCoatingConfig(const HsbaProto::coating_pipe_config& msg, HsBaCoatingPipelineConfig_t* config)
+{
+    *config = HsBaCoatingConfigDefault();
+
+    config->model_name = DupString(msg.coating_pipe_config_model_name());
+    config->model_path = DupString(msg.coating_pipe_config_model_path());
+
+    config->mode = static_cast<HsBaCoatingMode_t>(msg.coating_pipe_config_mode());
+    config->coat_thickness = msg.coating_pipe_config_coat_thickness();
+    config->zones_json = DupString(msg.coating_pipe_config_zones_json());
+    config->color_source_path = DupString(msg.coating_pipe_config_color_source_path());
+
+    config->spray_pitch = msg.coating_pipe_config_spray_pitch();
+    config->spray_standoff = msg.coating_pipe_config_spray_standoff();
+    config->spray_axis = static_cast<HsBaMachineAxis_t>(msg.coating_pipe_config_spray_axis());
+    config->samples_per_turn = msg.coating_pipe_config_samples_per_turn();
+    config->robot_brand = DupString(msg.coating_pipe_config_robot_brand());
+
+    config->output_path = DupString(msg.coating_pipe_config_output_path());
+    config->export_mask_images = msg.coating_pipe_config_export_mask_images() ? 1 : 0;
+    config->export_lua_script = DupString(msg.coating_pipe_config_export_lua_script());
+}
+
+void MsgToCoatingResult(const HsbaProto::coating_pipe_result& msg, HsBaCoatingPipelineResult_t* result)
+{
+    result->success = msg.coating_pipe_result_success() ? 1 : 0;
+    result->total_layers = msg.coating_pipe_result_total_layers();
+    result->output_path = DupString(msg.coating_pipe_result_output_path());
+    result->error_message = DupString(msg.coating_pipe_result_error_message());
+    result->elapsed_seconds = msg.coating_pipe_result_elapsed_seconds();
+    result->zone_count = msg.coating_pipe_result_zone_count();
+    result->coat_volume = msg.coating_pipe_result_coat_volume();
+    result->mask_dir = DupString(msg.coating_pipe_result_mask_dir());
+    result->color_channel_count = msg.coating_pipe_result_color_channel_count();
+    result->geometry_id = 0;
+}
+
 }  // namespace HsBa::Slicer

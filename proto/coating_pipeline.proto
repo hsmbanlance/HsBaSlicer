@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package HsbaProto;
+
+// COATING (paint/plating/inkjet) post-processing pipeline.
+// No material is removed; the output is a spray robot program plus, optionally,
+// per-layer zone masks for an inkjet head.
+
+enum coating_mode
+{
+    pipe_coat_paint = 0; // paint / spray coating along the surface
+    pipe_coat_plating = 1; // plating: uniform shell offset
+    pipe_coat_inkjet_mask = 2; // inkjet colouring: per-layer zone masks
+}
+
+enum coating_axis
+{
+    pipe_coat_axis_z = 0; // level along Z
+    pipe_coat_axis_x = 1; // level along X
+    pipe_coat_axis_y = 2; // level along Y
+}
+
+message coating_pipe_config
+{
+    string coating_pipe_config_model_name = 1; // part model pool name
+    string coating_pipe_config_model_path = 2; // part model file path
+
+    coating_mode coating_pipe_config_mode = 3; // coating technique
+    float coating_pipe_config_coat_thickness = 4; // nominal coat thickness (mm)
+    string coating_pipe_config_zones_json = 5; // zone table JSON, empty = one zone
+    string coating_pipe_config_color_source_path = 14; // coloured source mesh (.obj+.mtl or .ply) for zones carrying "color"
+
+    float coating_pipe_config_spray_pitch = 6; // distance between gun passes (mm)
+    float coating_pipe_config_spray_standoff = 7; // nozzle distance from the surface (mm)
+    coating_axis coating_pipe_config_spray_axis = 8; // gun approach axis
+    int32 coating_pipe_config_samples_per_turn = 9; // surface-helix samples per revolution
+    string coating_pipe_config_robot_brand = 10; // target controller language
+
+    string coating_pipe_config_output_path = 11; // robot program output path
+    bool coating_pipe_config_export_mask_images = 12; // emit per-layer zone masks
+    string coating_pipe_config_export_lua_script = 13; // optional Lua export override
+}
+
+message coating_pipe_result
+{
+    bool coating_pipe_result_success = 1; // result success
+    int32 coating_pipe_result_total_layers = 2; // number of coating levels
+    string coating_pipe_result_output_path = 3; // written robot program path
+    string coating_pipe_result_error_message = 4; // error message
+    double coating_pipe_result_elapsed_seconds = 5; // elapsed seconds
+    int32 coating_pipe_result_zone_count = 6; // zones the coating was partitioned into
+    float coating_pipe_result_coat_volume = 7; // coat volume budget (mm^3)
+    string coating_pipe_result_mask_dir = 8; // directory holding the mask files
+    int32 coating_pipe_result_color_channel_count = 9; // ink channels filled by coloured zones
+}
