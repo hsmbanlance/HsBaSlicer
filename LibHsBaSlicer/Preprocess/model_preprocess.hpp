@@ -232,6 +232,130 @@ HSBA_SLICER_LIB_API std::shared_ptr<IModel> BooleanXor(const std::string& leftNa
 #endif  // USE_CGAL
 
 /**
+ * @brief Whether this build can process scanned point clouds.
+ *
+ * Point cloud reconstruction lives in the volumetric backend, which is not linked on the
+ * mobile and console targets. The wrappers below stay declared everywhere so a caller can
+ * compile against them unconditionally and ask here instead of guessing from the build.
+ * @return True when the point cloud operations can produce a model, false when they can
+ *         only throw NotSupportedError.
+ */
+HSBA_SLICER_LIB_API bool HasPointCloudSupport();
+
+// ----- Point cloud operations (require the volumetric backend) -----
+
+/**
+ * @brief Reconstruct a watertight mesh from a scanned point cloud.
+ * @param sourceName Name of the point cloud in the pool.
+ * @param resultName Name to store the reconstructed mesh under.
+ * @param voxelSize Reconstruction voxel size, 0 = auto estimate.
+ * @param particleRadius Sphere rasterization radius, 0 = auto estimate.
+ * @return Shared pointer to the resulting model.
+ * @throws NotSupportedError If this build has no point cloud backend.
+ * @throws RuntimeError If the source is not a point cloud.
+ */
+HSBA_SLICER_LIB_API std::shared_ptr<IModel> PointCloudToMesh(const std::string& sourceName,
+                                                             const std::string& resultName, float voxelSize = 0.0f,
+                                                             float particleRadius = 0.0f);
+
+/**
+ * @brief Merge two point clouds into one.
+ * @param leftName First point cloud name.
+ * @param rightName Second point cloud name.
+ * @param resultName Name to store the merged cloud under.
+ * @return Shared pointer to the resulting model.
+ * @throws NotSupportedError If this build has no point cloud backend.
+ */
+HSBA_SLICER_LIB_API std::shared_ptr<IModel> MergePointClouds(const std::string& leftName, const std::string& rightName,
+                                                             const std::string& resultName);
+
+/**
+ * @brief Voxel-grid downsample a point cloud.
+ * @param sourceName Point cloud name.
+ * @param resultName Name to store the decimated cloud under.
+ * @param voxelSize Downsampling cell size.
+ * @return Shared pointer to the resulting model.
+ * @throws NotSupportedError If this build has no point cloud backend.
+ */
+HSBA_SLICER_LIB_API std::shared_ptr<IModel> DownsamplePointCloud(const std::string& sourceName,
+                                                                 const std::string& resultName, float voxelSize);
+
+/**
+ * @brief Drop statistical outliers from a point cloud.
+ * @param sourceName Point cloud name.
+ * @param resultName Name to store the filtered cloud under.
+ * @param k Neighbour count used for the mean distance estimate.
+ * @param multiplier Standard deviation threshold.
+ * @return Shared pointer to the resulting model.
+ * @throws NotSupportedError If this build has no point cloud backend.
+ */
+HSBA_SLICER_LIB_API std::shared_ptr<IModel> RemovePointCloudOutliers(const std::string& sourceName,
+                                                                     const std::string& resultName, std::size_t k,
+                                                                     float multiplier = 1.0f);
+
+/**
+ * @brief Center of mass of a point cloud, used to align a scan to the CAD target.
+ * @return The centroid position.
+ * @throws NotSupportedError If this build has no point cloud backend.
+ */
+HSBA_SLICER_LIB_API Eigen::Vector3f PointCloudCentroid(const std::string& sourceName);
+
+/** @brief Point count of a point cloud, 0 when the backend is unavailable. */
+HSBA_SLICER_LIB_API std::size_t PointCloudCount(const std::string& sourceName);
+
+/**
+ * @brief Whether this build can generate surface-conforming paths.
+ *
+ * Following a curved surface needs the mesh kernel's spatial queries; the post-processing
+ * coatings depend on it, so they report a clear reason instead of emitting a straight path.
+ * @return True when SurfaceHelix/SurfaceSpiral can return points.
+ */
+HSBA_SLICER_LIB_API bool HasSurfacePathSupport();
+
+/**
+ * @brief Project a constant-pitch helix onto a model surface.
+ * @param name Model name.
+ * @param axisOrigin Helix axis origin.
+ * @param axisDirection Helix axis direction (need not be unit length).
+ * @param turns Number of revolutions, must be > 0.
+ * @param pitch Axial advance per revolution.
+ * @param radius Seed radius; the point is pulled onto the surface, so this only picks which
+ *        sheet of a concave part the candidate lands on. 0 uses the bounding-box half diagonal.
+ * @param samplesPerTurn Angular sampling density, must be >= 3.
+ * @return Surface points in path order.
+ * @throws InvalidArgumentError If turns or samplesPerTurn are out of range.
+ * @throws NotSupportedError If this build has no mesh kernel supporting surface queries.
+ */
+HSBA_SLICER_LIB_API std::vector<Eigen::Vector3f> SurfaceHelix(const std::string& name,
+                                                              const Eigen::Vector3f& axisOrigin,
+                                                              const Eigen::Vector3f& axisDirection, float turns,
+                                                              float pitch, float radius, int samplesPerTurn);
+
+/**
+ * @brief Project a growing-radius spiral onto a model surface.
+ * @param name Model name.
+ * @param axisOrigin Spiral axis origin.
+ * @param axisDirection Spiral axis direction.
+ * @param turns Number of revolutions, must be > 0.
+ * @param samplesPerTurn Angular sampling density, must be >= 3.
+ * @param startRadius Inner radius; 0 uses a tenth of the default outer radius.
+ * @param endRadius Outer radius; 0 uses the bounding-box half diagonal.
+ * @return Surface points in path order.
+ * @throws NotSupportedError If this build has no mesh kernel supporting surface queries.
+ */
+HSBA_SLICER_LIB_API std::vector<Eigen::Vector3f> SurfaceSpiral(const std::string& name,
+                                                               const Eigen::Vector3f& axisOrigin,
+                                                               const Eigen::Vector3f& axisDirection, float turns,
+                                                               int samplesPerTurn, float startRadius,
+                                                               float endRadius);
+
+/**
+ * @brief Whether this build can offset a solid by a wall thickness.
+ * @return True when ThickSolidModel is available.
+ */
+HSBA_SLICER_LIB_API bool HasSolidOffsetSupport();
+
+/**
  * @brief Whether this build can evaluate text CSG scripts.
  *
  * Text CSG needs two things a consumer cannot tell apart from this header: the OCCT CAD

@@ -11,6 +11,9 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
+
+#include <Eigen/Geometry>
 
 #include "LibHsBaSlicer/Preprocess/model_preprocess.hpp"
 #include "base/error.hpp"
@@ -503,4 +506,246 @@ HSBA_SLICER_API void* HsBaBuildCsgModel(const char* name, const char* script, co
     WriteReason(error_out, error_cap, "HsBaBuildCsgModel: this build has no OCCT CAD kernel");
     return nullptr;
 #endif
+}
+
+// ========== Point cloud and surface-conforming paths ==========
+
+namespace
+{
+
+/// @brief Optional caller vector read as an XYZ triple, with the axis-default used when absent.
+Eigen::Vector3f ToVector(const float* triple, const Eigen::Vector3f& fallback)
+{
+    return triple ? Eigen::Vector3f(triple[0], triple[1], triple[2]) : fallback;
+}
+
+/**
+ * @brief Publish a sampled path as one malloc block owned by the caller.
+ *
+ * The count is reported separately because C has no span; the block is exactly three floats
+ * per point, so a host can walk it without a struct definition. Returns 0 only when the
+ * allocation failed, leaving both outputs untouched.
+ */
+int PublishPoints(const std::vector<Eigen::Vector3f>& points, float** out_points, int* out_count)
+{
+    if (!out_points || !out_count)
+    {
+        return 0;
+    }
+    auto* block = static_cast<float*>(std::malloc(3 * sizeof(float) * points.size()));
+    if (!block && !points.empty())
+    {
+        return 0;
+    }
+    for (std::size_t i = 0; i < points.size(); ++i)
+    {
+        block[3 * i + 0] = points[i].x();
+        block[3 * i + 1] = points[i].y();
+        block[3 * i + 2] = points[i].z();
+    }
+    *out_points = block;
+    *out_count = static_cast<int>(points.size());
+    return 1;
+}
+
+}  // namespace
+
+HSBA_SLICER_API int HsBaPointCloudAvailable(void)
+{
+    // A query about the build itself, so nothing needs a handler around it.
+    return HsBa::Slicer::HasPointCloudSupport() ? 1 : 0;
+}
+
+HSBA_SLICER_API void* HsBaPointCloudToMesh(const char* source_name, const char* result_name, float voxel_size,
+                                          float particle_radius, char* error_out, int error_cap)
+{
+    WriteReason(error_out, error_cap, {});
+    if (!source_name || !result_name)
+    {
+        WriteReason(error_out, error_cap, "HsBaPointCloudToMesh: source and result names are both required");
+        return nullptr;
+    }
+    try
+    {
+        auto model = HsBa::Slicer::PointCloudToMesh(source_name, result_name, voxel_size, particle_radius);
+        return ToHandle(std::move(model));
+    }
+    catch (const HsBa::Slicer::RuntimeError& ex)
+    {
+        WriteReason(error_out, error_cap, ex.what());
+        return nullptr;
+    }
+}
+
+HSBA_SLICER_API void* HsBaMergePointClouds(const char* left_name, const char* right_name, const char* result_name,
+                                          char* error_out, int error_cap)
+{
+    WriteReason(error_out, error_cap, {});
+    if (!left_name || !right_name || !result_name)
+    {
+        WriteReason(error_out, error_cap, "HsBaMergePointClouds: both sources and a result name are required");
+        return nullptr;
+    }
+    try
+    {
+        auto model = HsBa::Slicer::MergePointClouds(left_name, right_name, result_name);
+        return ToHandle(std::move(model));
+    }
+    catch (const HsBa::Slicer::RuntimeError& ex)
+    {
+        WriteReason(error_out, error_cap, ex.what());
+        return nullptr;
+    }
+}
+
+HSBA_SLICER_API void* HsBaDownsamplePointCloud(const char* source_name, const char* result_name, float voxel_size,
+                                              char* error_out, int error_cap)
+{
+    WriteReason(error_out, error_cap, {});
+    if (!source_name || !result_name)
+    {
+        WriteReason(error_out, error_cap, "HsBaDownsamplePointCloud: source and result names are both required");
+        return nullptr;
+    }
+    try
+    {
+        auto model = HsBa::Slicer::DownsamplePointCloud(source_name, result_name, voxel_size);
+        return ToHandle(std::move(model));
+    }
+    catch (const HsBa::Slicer::RuntimeError& ex)
+    {
+        WriteReason(error_out, error_cap, ex.what());
+        return nullptr;
+    }
+}
+
+HSBA_SLICER_API void* HsBaRemovePointCloudOutliers(const char* source_name, const char* result_name, int outlier_k,
+                                                   float multiplier, char* error_out, int error_cap)
+{
+    WriteReason(error_out, error_cap, {});
+    if (!source_name || !result_name)
+    {
+        WriteReason(error_out, error_cap, "HsBaRemovePointCloudOutliers: source and result names are both required");
+        return nullptr;
+    }
+    try
+    {
+        const auto k = outlier_k > 0 ? static_cast<std::size_t>(outlier_k) : std::size_t{0};
+        auto model = HsBa::Slicer::RemovePointCloudOutliers(source_name, result_name, k, multiplier);
+        return ToHandle(std::move(model));
+    }
+    catch (const HsBa::Slicer::RuntimeError& ex)
+    {
+        WriteReason(error_out, error_cap, ex.what());
+        return nullptr;
+    }
+}
+
+HSBA_SLICER_API int HsBaPointCloudCentroid(const char* source_name, float* out_xyz)
+{
+    if (!source_name)
+    {
+        return 0;
+    }
+    try
+    {
+        const Eigen::Vector3f centroid = HsBa::Slicer::PointCloudCentroid(source_name);
+        if (out_xyz)
+        {
+            out_xyz[0] = centroid.x();
+            out_xyz[1] = centroid.y();
+            out_xyz[2] = centroid.z();
+        }
+        return 1;
+    }
+    catch (const HsBa::Slicer::RuntimeError&)
+    {
+        return 0;
+    }
+}
+
+HSBA_SLICER_API int HsBaPointCloudCount(const char* source_name)
+{
+    if (!source_name)
+    {
+        return 0;
+    }
+    // A count never fails across the C boundary: an unknown name or a missing backend reads as zero.
+    try
+    {
+        const std::size_t count = HsBa::Slicer::PointCloudCount(source_name);
+        return count > static_cast<std::size_t>(0x7FFFFFFF) ? 0x7FFFFFFF : static_cast<int>(count);
+    }
+    catch (const HsBa::Slicer::RuntimeError&)
+    {
+        return 0;
+    }
+}
+
+HSBA_SLICER_API int HsBaSurfacePathAvailable(void)
+{
+    return HsBa::Slicer::HasSurfacePathSupport() ? 1 : 0;
+}
+
+HSBA_SLICER_API int HsBaSurfaceHelix(const char* name, const float* axis_origin, const float* axis_direction,
+                                    float turns, float pitch, float radius, int samples_per_turn, float** out_points,
+                                    int* out_count, char* error_out, int error_cap)
+{
+    WriteReason(error_out, error_cap, {});
+    if (!name)
+    {
+        WriteReason(error_out, error_cap, "HsBaSurfaceHelix: a model name is required");
+        return 0;
+    }
+    try
+    {
+        const auto points = HsBa::Slicer::SurfaceHelix(name, ToVector(axis_origin, Eigen::Vector3f::Zero()),
+                                                       ToVector(axis_direction, Eigen::Vector3f::UnitZ()), turns, pitch,
+                                                       radius, samples_per_turn);
+        if (!PublishPoints(points, out_points, out_count))
+        {
+            WriteReason(error_out, error_cap, "HsBaSurfaceHelix: the sample block could not be allocated");
+            return 0;
+        }
+        return 1;
+    }
+    catch (const HsBa::Slicer::RuntimeError& ex)
+    {
+        WriteReason(error_out, error_cap, ex.what());
+        return 0;
+    }
+}
+
+HSBA_SLICER_API int HsBaSurfaceSpiral(const char* name, const float* axis_origin, const float* axis_direction,
+                                      float turns, int samples_per_turn, float start_radius, float end_radius,
+                                      float** out_points, int* out_count, char* error_out, int error_cap)
+{
+    WriteReason(error_out, error_cap, {});
+    if (!name)
+    {
+        WriteReason(error_out, error_cap, "HsBaSurfaceSpiral: a model name is required");
+        return 0;
+    }
+    try
+    {
+        const auto points = HsBa::Slicer::SurfaceSpiral(name, ToVector(axis_origin, Eigen::Vector3f::Zero()),
+                                                        ToVector(axis_direction, Eigen::Vector3f::UnitZ()), turns,
+                                                        samples_per_turn, start_radius, end_radius);
+        if (!PublishPoints(points, out_points, out_count))
+        {
+            WriteReason(error_out, error_cap, "HsBaSurfaceSpiral: the sample block could not be allocated");
+            return 0;
+        }
+        return 1;
+    }
+    catch (const HsBa::Slicer::RuntimeError& ex)
+    {
+        WriteReason(error_out, error_cap, ex.what());
+        return 0;
+    }
+}
+
+HSBA_SLICER_API void HsBaFreeSurfacePoints(float* points)
+{
+    std::free(points);
 }

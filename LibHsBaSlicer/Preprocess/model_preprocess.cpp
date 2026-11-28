@@ -16,6 +16,9 @@
 #include "cadmodel/OcctCsg.hpp"
 #include "cadmodel/OcctModel.hpp"
 #endif
+#ifdef USE_CGAL
+#include "meshmodel/CgalModel.hpp"
+#endif
 #include "preprocess/ModelLoader.hpp"
 
 namespace HsBa::Slicer
@@ -310,6 +313,154 @@ HSBA_SLICER_LIB_API std::shared_ptr<IModel> BooleanXor(const std::string& leftNa
 }
 
 #endif  // USE_CGAL
+
+namespace
+{
+// One wording for "this build cannot do it", so a host that skipped a third-party backend
+// sees the same shape of failure from every operation that needs it.
+[[noreturn]] void ThrowNoPointCloud()
+{
+    throw NotSupportedError("point cloud operations require the volumetric backend (USE_OPENVDB)");
+}
+
+[[noreturn]] void ThrowNoSurfacePath()
+{
+    throw NotSupportedError("surface-conforming paths require the mesh kernel (USE_CGAL)");
+}
+}  // namespace
+
+HSBA_SLICER_LIB_API bool HasPointCloudSupport()
+{
+#ifdef USE_OPENVDB
+    return true;
+#else
+    return false;
+#endif
+}
+
+HSBA_SLICER_LIB_API std::shared_ptr<IModel> PointCloudToMesh(const std::string& sourceName,
+                                                            const std::string& resultName, float voxelSize,
+                                                            float particleRadius)
+{
+#ifdef USE_OPENVDB
+    return GuardModel([&] { return GetLoader().PointCloudToMesh(sourceName, resultName, voxelSize, particleRadius); });
+#else
+    ThrowNoPointCloud();
+#endif
+}
+
+HSBA_SLICER_LIB_API std::shared_ptr<IModel> MergePointClouds(const std::string& leftName, const std::string& rightName,
+                                                            const std::string& resultName)
+{
+#ifdef USE_OPENVDB
+    return GuardModel([&] { return GetLoader().MergePointClouds(leftName, rightName, resultName); });
+#else
+    ThrowNoPointCloud();
+#endif
+}
+
+HSBA_SLICER_LIB_API std::shared_ptr<IModel> DownsamplePointCloud(const std::string& sourceName,
+                                                                const std::string& resultName, float voxelSize)
+{
+#ifdef USE_OPENVDB
+    return GuardModel([&] { return GetLoader().DownsamplePointCloud(sourceName, resultName, voxelSize); });
+#else
+    ThrowNoPointCloud();
+#endif
+}
+
+HSBA_SLICER_LIB_API std::shared_ptr<IModel> RemovePointCloudOutliers(const std::string& sourceName,
+                                                                    const std::string& resultName, std::size_t k,
+                                                                    float multiplier)
+{
+#ifdef USE_OPENVDB
+    return GuardModel([&] { return GetLoader().RemovePointCloudOutliers(sourceName, resultName, k, multiplier); });
+#else
+    ThrowNoPointCloud();
+#endif
+}
+
+HSBA_SLICER_LIB_API Eigen::Vector3f PointCloudCentroid(const std::string& sourceName)
+{
+#ifdef USE_OPENVDB
+    return GuardModel([&] { return GetLoader().PointCloudCentroid(sourceName); });
+#else
+    ThrowNoPointCloud();
+#endif
+}
+
+// Query rather than operation: a missing backend means "there are no points here", which is
+// what a caller building a report needs, not an exception.
+HSBA_SLICER_LIB_API std::size_t PointCloudCount(const std::string& sourceName)
+{
+#ifdef USE_OPENVDB
+    return GuardModel([&] { return GetLoader().PointCloudCount(sourceName); });
+#else
+    (void)sourceName;
+    return 0;
+#endif
+}
+
+HSBA_SLICER_LIB_API bool HasSurfacePathSupport()
+{
+#ifdef USE_CGAL
+    return true;
+#else
+    return false;
+#endif
+}
+
+HSBA_SLICER_LIB_API bool HasSolidOffsetSupport()
+{
+#ifdef USE_CGAL
+    return true;
+#else
+    return false;
+#endif
+}
+
+HSBA_SLICER_LIB_API std::vector<Eigen::Vector3f> SurfaceHelix(const std::string& name, const Eigen::Vector3f& axisOrigin,
+                                                              const Eigen::Vector3f& axisDirection, float turns,
+                                                              float pitch, float radius, int samplesPerTurn)
+{
+#ifdef USE_CGAL
+    return GuardModel(
+        [&]
+        {
+            auto model = std::dynamic_pointer_cast<CgalModel>(FindModel(name));
+            if (!model)
+            {
+                throw NotSupportedError(std::format("model '{}' is not a CGAL mesh, cannot project a helix", name));
+            }
+            return model->SurfaceHelix(axisOrigin, axisDirection, turns, pitch, radius, samplesPerTurn);
+        });
+#else
+    (void)name; (void)axisOrigin; (void)axisDirection; (void)turns; (void)pitch; (void)radius; (void)samplesPerTurn;
+    ThrowNoSurfacePath();
+#endif
+}
+
+HSBA_SLICER_LIB_API std::vector<Eigen::Vector3f> SurfaceSpiral(const std::string& name, const Eigen::Vector3f& axisOrigin,
+                                                               const Eigen::Vector3f& axisDirection, float turns,
+                                                               int samplesPerTurn, float startRadius, float endRadius)
+{
+#ifdef USE_CGAL
+    return GuardModel(
+        [&]
+        {
+            auto model = std::dynamic_pointer_cast<CgalModel>(FindModel(name));
+            if (!model)
+            {
+                throw NotSupportedError(std::format("model '{}' is not a CGAL mesh, cannot project a spiral", name));
+            }
+            return model->SurfaceSpiral(axisOrigin, axisDirection, turns, samplesPerTurn, startRadius, endRadius);
+        });
+#else
+    (void)name; (void)axisOrigin; (void)axisDirection; (void)turns; (void)samplesPerTurn; (void)startRadius;
+    (void)endRadius;
+    ThrowNoSurfacePath();
+#endif
+}
 
 HSBA_SLICER_LIB_API bool HasTextCsgSupport()
 {

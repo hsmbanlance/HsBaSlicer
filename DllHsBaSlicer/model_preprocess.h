@@ -236,9 +236,13 @@ extern "C"
      * @brief Check whether this build can evaluate CSG scripts.
      *
      * Text CSG needs OpenCASCADE built with its Draw module (vcpkg feature
-     * opencascade[tcl]); the build normally refuses to configure without it
-     * (HSBA_REQUIRE_TEXT_CSG=ON), so 0 means the feature was turned off deliberately.
-     * Hosts use this to hide the feature instead of presenting a call that always fails.
+     * opencascade[tcl]), and the bridge embeds a full Tcl interpreter. A build that answers
+     * network requests therefore leaves it out on purpose - HSBA_ENABLE_TEXT_CSG defaults to
+     * OFF there, and the bridge then stays out even when the package does provide DRAW - while
+     * any other build refuses to configure without the module unless the option was lowered by
+     * hand. A platform without the OCCT kernel at all answers 0 for that reason instead. Either
+     * way the probe reports a build decision, never a runtime condition, so it cannot flicker
+     * between calls. Hosts use it to hide the feature rather than present a call that always fails.
      * @return 1 when HsBaBuildCsgModel can produce a model, 0 otherwise.
      */
     HSBA_SLICER_API int HsBaTextCsgAvailable(void);
@@ -270,6 +274,141 @@ extern "C"
      */
     HSBA_SLICER_API void* HsBaBuildCsgModel(const char* name, const char* script, const char* shape_name,
                                            char* error_out, int error_cap);
+
+    /* ========================================================================
+     *  Point Cloud And Surface Paths
+     *
+     *  Both families are backend features: the point cloud needs the volumetric
+     *  kernel, a surface-conforming path needs the mesh kernel. The *Available
+     *  queries let a host hide what this build cannot do instead of presenting a
+     *  call that only ever reports a reason.
+     * ====================================================================== */
+
+    /**
+     * @brief Check whether this build can process point clouds.
+     * @return 1 when the point-cloud entries below can run, 0 otherwise.
+     */
+    HSBA_SLICER_API int HsBaPointCloudAvailable(void);
+
+    /**
+     * @brief Rebuild a pooled point cloud into a watertight mesh model.
+     * @param source_name Point-cloud model name (UTF-8).
+     * @param result_name Result model name (UTF-8), an existing entry is replaced.
+     * @param voxel_size Reconstruction voxel edge (mm); 0 estimates it from the bounds.
+     * @param particle_radius Point sampling radius (mm); 0 uses voxel_size.
+     * @param error_out Optional buffer for a NUL-terminated UTF-8 reason, written on every call.
+     * @param error_cap Size of @p error_out in bytes including the terminator.
+     * @return Opaque model handle (release with HsBaReleaseModelHandle), NULL on failure.
+     */
+    HSBA_SLICER_API void* HsBaPointCloudToMesh(const char* source_name, const char* result_name, float voxel_size,
+                                              float particle_radius, char* error_out, int error_cap);
+
+    /**
+     * @brief Combine two pooled point clouds into one model.
+     * @param left_name First point-cloud name (UTF-8).
+     * @param right_name Second point-cloud name (UTF-8).
+     * @param result_name Result model name (UTF-8).
+     * @param error_out Optional buffer for a NUL-terminated UTF-8 reason.
+     * @param error_cap Size of @p error_out in bytes including the terminator.
+     * @return Opaque model handle (release with HsBaReleaseModelHandle), NULL on failure.
+     */
+    HSBA_SLICER_API void* HsBaMergePointClouds(const char* left_name, const char* right_name, const char* result_name,
+                                              char* error_out, int error_cap);
+
+    /**
+     * @brief Reduce a point cloud to one point per occupied voxel.
+     * @param source_name Point-cloud name (UTF-8).
+     * @param result_name Result model name (UTF-8).
+     * @param voxel_size Downsampling voxel edge (mm), must be positive.
+     * @param error_out Optional buffer for a NUL-terminated UTF-8 reason.
+     * @param error_cap Size of @p error_out in bytes including the terminator.
+     * @return Opaque model handle (release with HsBaReleaseModelHandle), NULL on failure.
+     */
+    HSBA_SLICER_API void* HsBaDownsamplePointCloud(const char* source_name, const char* result_name, float voxel_size,
+                                                  char* error_out, int error_cap);
+
+    /**
+     * @brief Drop points whose mean neighbour distance is far from the cloud average.
+     * @param source_name Point-cloud name (UTF-8).
+     * @param result_name Result model name (UTF-8).
+     * @param outlier_k Neighbour count of the statistic, 0 keeps every point.
+     * @param multiplier Standard-deviation threshold; 0 uses 1.0.
+     * @param error_out Optional buffer for a NUL-terminated UTF-8 reason.
+     * @param error_cap Size of @p error_out in bytes including the terminator.
+     * @return Opaque model handle (release with HsBaReleaseModelHandle), NULL on failure.
+     */
+    HSBA_SLICER_API void* HsBaRemovePointCloudOutliers(const char* source_name, const char* result_name, int outlier_k,
+                                                      float multiplier, char* error_out, int error_cap);
+
+    /**
+     * @brief Read the centroid of a pooled point cloud.
+     * @param source_name Point-cloud name (UTF-8).
+     * @param out_xyz Three floats receiving x, y and z (mm); may be NULL.
+     * @return 1 on success, 0 when the name is unknown or the backend is missing.
+     */
+    HSBA_SLICER_API int HsBaPointCloudCentroid(const char* source_name, float* out_xyz);
+
+    /**
+     * @brief Count the points of a pooled cloud, without requiring a backend.
+     * @param source_name Point-cloud name (UTF-8).
+     * @return Point count, 0 when the name is unknown or this build cannot count points.
+     */
+    HSBA_SLICER_API int HsBaPointCloudCount(const char* source_name);
+
+    /**
+     * @brief Check whether this build can project paths onto a mesh surface.
+     * @return 1 when HsBaSurfaceHelix/HsBaSurfaceSpiral can run, 0 otherwise.
+     */
+    HSBA_SLICER_API int HsBaSurfacePathAvailable(void);
+
+    /**
+     * @brief Sample a constant-pitch helix projected onto a model surface.
+     *
+     * The result is a conformal tool path: every sample is pulled onto the closest surface
+     * point, so the path follows the part instead of floating around it.
+     *
+     * @param name Model name (UTF-8); must be a mesh built with the mesh kernel.
+     * @param axis_origin XYZ triple on the rotation axis (mm), NULL = origin.
+     * @param axis_direction XYZ triple giving the axis, NULL = (0,0,1).
+     * @param turns Number of revolutions, must be positive.
+     * @param pitch Axial advance per revolution (mm), must be positive.
+     * @param radius Starting radius (mm); 0 starts from the axis.
+     * @param samples_per_turn Samples per revolution, at least 3.
+     * @param out_points Receives a malloc'd float array of 3 values per point; NULL is left alone.
+     * @param out_count Receives the point count; NULL is left alone.
+     * @param error_out Optional buffer for a NUL-terminated UTF-8 reason.
+     * @param error_cap Size of @p error_out in bytes including the terminator.
+     * @return 1 on success, 0 on failure (@p out_points stays NULL).
+     */
+    HSBA_SLICER_API int HsBaSurfaceHelix(const char* name, const float* axis_origin, const float* axis_direction,
+                                        float turns, float pitch, float radius, int samples_per_turn,
+                                        float** out_points, int* out_count, char* error_out, int error_cap);
+
+    /**
+     * @brief Sample a radius-varying spiral projected onto a model surface.
+     *
+     * @param name Model name (UTF-8); must be a mesh built with the mesh kernel.
+     * @param axis_origin XYZ triple on the rotation axis, NULL = origin.
+     * @param axis_direction XYZ triple giving the axis, NULL = (0,0,1).
+     * @param turns Number of revolutions, must be positive.
+     * @param samples_per_turn Samples per revolution, at least 3.
+     * @param start_radius Radius at the first turn (mm).
+     * @param end_radius Radius at the last turn (mm), may be smaller for a taper.
+     * @param out_points Receives a malloc'd float array of 3 values per point; NULL is left alone.
+     * @param out_count Receives the point count; NULL is left alone.
+     * @param error_out Optional buffer for a NUL-terminated UTF-8 reason.
+     * @param error_cap Size of @p error_out in bytes including the terminator.
+     * @return 1 on success, 0 on failure (@p out_points stays NULL).
+     */
+    HSBA_SLICER_API int HsBaSurfaceSpiral(const char* name, const float* axis_origin, const float* axis_direction,
+                                         float turns, int samples_per_turn, float start_radius, float end_radius,
+                                         float** out_points, int* out_count, char* error_out, int error_cap);
+
+    /**
+     * @brief Release a point array returned through HsBaSurfaceHelix/HsBaSurfaceSpiral.
+     * @param points Array to free (can be NULL).
+     */
+    HSBA_SLICER_API void HsBaFreeSurfacePoints(float* points);
 
     /**
      * @brief Release a model handle returned by HsBaLoadModel/HsBaGetModel/Boolean/ThickSolid/BuildCsgModel.
