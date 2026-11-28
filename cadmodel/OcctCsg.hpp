@@ -66,9 +66,11 @@ std::size_t CsgBankExtent();
 /**
  * @brief Report whether this build can evaluate CSG scripts.
  *
- * False when OpenCASCADE was built without the Draw module, in which case
- * ShapeFromCsgScript throws NotSupportedError. Builds that must not ship without text CSG
- * should keep HSBA_REQUIRE_TEXT_CSG=ON, which fails the CMake configuration instead of
+ * False when the bridge was not compiled in: either OpenCASCADE has no Draw module, or the build
+ * resolved HSBA_ENABLE_TEXT_CSG to OFF (which is what AUTO does for a REST server build, and which
+ * holds even when the package does provide DRAW). ShapeFromCsgScript throws NotSupportedError
+ * whenever this is false. A build that must ship the feature names HSBA_ENABLE_TEXT_CSG=ON and
+ * keeps HSBA_REQUIRE_TEXT_CSG=ON, which fails the CMake configuration if DRAW is missing instead of
  * letting this flag quietly turn false.
  */
 constexpr bool HasCsgSupport()

@@ -7,9 +7,11 @@
  * a refused call leaves the pool exactly as it was. The last case ends the chain the feature exists for
  * - a model that never touched a file going into a real slice.
  *
- * Registered only when the CAD kernel target exists, the same gate occt_model_test uses; text CSG is
- * then guaranteed by HSBA_REQUIRE_TEXT_CSG (ON by default), so the probe is asserted rather than
- * branched on.
+ * Registered only when cadmodel reports that the DRAW bridge was compiled in (HSBA_TEXT_CSG_ENABLED),
+ * which is the state HSBA_ENABLE_TEXT_CSG=ON guarantees; in a build that resolved it to OFF (the
+ * AUTO default for a REST server build) the whole target is skipped, so the probe is asserted here
+ * rather than branched on. occt_model_test covers the opposite half, that a degraded build really
+ * reports itself degraded.
  * @author HsBa
  */
 #include <cstring>

@@ -155,7 +155,9 @@ BOOST_AUTO_TEST_CASE(create_prime_non_planar_direction)
 // The DRAW command interpreter only exists when the opencascade port was built with
 // its 'tcl' feature; cadmodel/CMakeLists.txt defines USE_OCCT_DRAW in that case and
 // aborts the configuration otherwise, unless HSBA_REQUIRE_TEXT_CSG=OFF names the
-// degraded build explicitly (then it also defines HSBA_TEXT_CSG_DISABLED).
+// degraded build, or HSBA_ENABLE_TEXT_CSG (resolved to OFF by the REST server build,
+// or OFF explicitly) takes the bridge out altogether (then it also defines
+// HSBA_TEXT_CSG_DISABLED).
 
 #ifdef USE_OCCT_DRAW
 
@@ -332,7 +334,8 @@ BOOST_AUTO_TEST_CASE(csg_internal_state_is_out_of_reach_of_scripts)
 #error "No USE_OCCT_DRAW although text CSG was not disabled on purpose: the CMake gate did not hold."
 #endif
 
-// Only a build configured with -DHSBA_REQUIRE_TEXT_CSG=OFF compiles this branch.
+// Only a build that resolved HSBA_ENABLE_TEXT_CSG=OFF, or one that set
+// HSBA_REQUIRE_TEXT_CSG=OFF while DRAW is unavailable, compiles this branch.
 BOOST_AUTO_TEST_CASE(csg_requires_draw_build)
 {
     BOOST_CHECK(!HasCsgSupport());

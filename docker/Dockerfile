@@ -14,7 +14,9 @@
 #                  从源码编译 OCCT/CGAL 且分发即触发 GPL-3.0-or-later convey
 #                  义务。本文件强制 VCPKG_MANIFEST_NO_DEFAULT_FEATURES=1，
 #                  copyleft 默认特性仅由 HSBA_FEATURES 显式开关（依赖清单
-#                  本身不改动）。
+#                  本身不改动）。text-csg（opencascade[tcl]）列在这里也不会生效：
+#                  HSBA_BUILD_REST_API=ON 会把 HSBA_ENABLE_TEXT_CSG 的 AUTO 解为 OFF，
+#                  本镜像因此不携带 DRAW/Tcl 解释器（见 docs/*/restapi/README.md）。
 #   VCPKG_BASELINE 可选 vcpkg git 基线覆盖；缺省沿用 vcpkg-configuration.json
 #                  中已钉定的 default-registry baseline。
 #

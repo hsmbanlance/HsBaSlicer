@@ -5,6 +5,10 @@
     {
       "name": "copyleft",
       "platform": "windows | linux | osx | android"
+    },
+    {
+      "name": "text-csg",
+      "platform": "windows | linux | osx"
     }
   ],
   "dependencies": [
@@ -109,6 +113,15 @@
         },
         {
           "name": "opencascade",
+          "platform": "windows | linux | osx"
+        }
+      ]
+    },
+    "text-csg": {
+      "description": "Build OpenCascade's DRAW Test Harness (opencascade[tcl]) and compile the bridge that turns text CSG scripts into B-Rep models. Part of default-features on desktop platforms so a standalone build keeps the feature; leave it out to drop the embedded Tcl interpreter from the product. A build with HSBA_BUILD_REST_API=ON resolves HSBA_ENABLE_TEXT_CSG=AUTO to OFF, so this feature has no effect there unless the option is forced ON; a custom pipeline feeds a client-supplied script straight into the interpreter and one bad script can take the server process down.",
+      "dependencies": [
+        {
+          "name": "opencascade",
           "features": [
             "tcl"
           ],
@@ -117,7 +130,7 @@
       ]
     },
     "rest-api": {
-      "description": "Build the optional RESTful API server executable (HsBaSlicerRestServer) backed by cpp-httplib. Enable together with the CMake option HSBA_BUILD_REST_API=ON; desktop platforms only. Not part of default-features. The openssl port feature is required for the HTTPS (tls_cert/tls_key) support of the server.",
+      "description": "Build the optional RESTful API server executable (HsBaSlicerRestServer) backed by cpp-httplib. Enable together with the CMake option HSBA_BUILD_REST_API=ON; desktop platforms only. Not part of default-features. The openssl port feature is required for the HTTPS (tls_cert/tls_key) support of the server. A build with this option on drops text CSG (see the text-csg feature), so opencascade[tcl] is not needed here.",
       "dependencies": [
         {
           "name": "cpp-httplib",

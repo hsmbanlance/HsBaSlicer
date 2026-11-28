@@ -308,7 +308,9 @@ int main()
     if (!HsBaTextCsgAvailable())
     {
         LogMsg("本次构建没有 OpenCASCADE 的 DRAW Test Harness（vcpkg 特性 opencascade[tcl]），");
-        LogMsg("文本 CSG 不可用；保持 HSBA_REQUIRE_TEXT_CSG=ON 时配置阶段就会直接失败。");
+        LogMsg("文本 CSG 不可用；HSBA_ENABLE_TEXT_CSG=ON 而 DRAW 缺失、且 HSBA_REQUIRE_TEXT_CSG=ON 时，");
+        LogMsg("配置阶段就会直接失败（启用 REST 服务的构建把 AUTO 解为 OFF，因为那会把一个");
+        LogMsg("完整的 Tcl 解释器带进对外接请求的进程里）。");
         return EXIT_FAILURE;
     }
 
