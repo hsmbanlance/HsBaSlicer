@@ -27,6 +27,7 @@
 #include "base/error.hpp"
 #include "base/string_helper.hpp"
 #include "utils/LuaNewObject.hpp"
+#include "utils/LuaSandbox.hpp"
 
 namespace HsBa::Slicer
 {
@@ -550,7 +551,7 @@ bool LuaToImage(const PolygonsD& poly, const std::string& scriptPath, const std:
     {
         throw RuntimeError("Failed to create Lua state");
     }
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust(scriptPath));
     RegisterLuaPolygonOperations(L.get());
     if (lua_reg)
     {
@@ -617,7 +618,7 @@ bool LuaToImageString(const PolygonsD& poly, const std::string& script, const st
     {
         throw RuntimeError("Failed to create Lua state");
     }
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}, script));
     RegisterLuaPolygonOperations(L.get());
     if (lua_reg)
     {

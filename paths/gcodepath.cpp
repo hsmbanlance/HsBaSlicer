@@ -17,6 +17,7 @@
 #include "base/error.hpp"
 #include "base/parallel.hpp"
 #include "utils/LuaNewObject.hpp"
+#include "utils/LuaSandbox.hpp"
 
 namespace HsBa::Slicer
 {
@@ -440,7 +441,7 @@ std::string GCodePath::ToGCode(GCodeFirmware firmware, std::string_view script,
     {
         throw RuntimeError("Lua init failed");
     }
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}, script));
     if (lua_reg)
     {
         lua_reg(L.get());

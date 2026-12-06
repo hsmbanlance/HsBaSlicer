@@ -4,6 +4,7 @@
  *        ParamStore process-parameter pipeline.
  */
 #include "LuaAdapter.hpp"
+#include "utils/LuaSandbox.hpp"
 #include "param_reflect.hpp"
 #include "param_schema.hpp"
 #include "param_store.hpp"
@@ -66,6 +67,14 @@ int lua_zipper_add_file(lua_State* L)
     {
         return raise_lua_error(L, "Invalid {} object", ZipperTypeName);
     }
+    // An archive entry staged from disk is a read of a host file: under PACK the run may only stage files
+    // from its own directories, otherwise packaging becomes an arbitrary file exfiltration channel.
+    if (!IsLuaPathAllowed(L, path, false))
+    {
+        return raise_lua_error(L, "Zipper:AddFile blocked by the Lua policy: '{}' is outside the readable "
+                                  "directories of this run",
+                               path);
+    }
     try
     {
         zipper->AddFile(name, path);
@@ -108,6 +117,12 @@ int lua_zipper_save(lua_State* L)
     if (!zipper)
     {
         return raise_lua_error(L, "Invalid {} object", ZipperTypeName);
+    }
+    if (!IsLuaPathAllowed(L, path, true))
+    {
+        return raise_lua_error(L, "Zipper:Save blocked by the Lua policy: '{}' is outside the writable "
+                                  "directories of this run",
+                               path);
     }
     try
     {
@@ -223,6 +238,12 @@ int lua_bit7z_zipper_add_file(lua_State* L)
     {
         return raise_lua_error(L, "Invalid {} object", Bit7zZipperTypeName);
     }
+    if (!IsLuaPathAllowed(L, path, false))
+    {
+        return raise_lua_error(L, "Bit7zZipper:AddFile blocked by the Lua policy: '{}' is outside the readable "
+                                  "directories of this run",
+                               path);
+    }
     try
     {
         zipper->AddFile(name, path);
@@ -266,6 +287,12 @@ int lua_bit7z_zipper_save(lua_State* L)
     if (!zipper)
     {
         return raise_lua_error(L, "Invalid {} object", Bit7zZipperTypeName);
+    }
+    if (!IsLuaPathAllowed(L, path, true))
+    {
+        return raise_lua_error(L, "Bit7zZipper:Save blocked by the Lua policy: '{}' is outside the writable "
+                                  "directories of this run",
+                               path);
     }
     try
     {

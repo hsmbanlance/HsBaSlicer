@@ -11,6 +11,7 @@
 #include "LuaAdapter.hpp"
 #include "base/error.hpp"
 #include "utils/LuaNewObject.hpp"
+#include "utils/LuaSandbox.hpp"
 
 namespace HsBa::Slicer::Support
 {
@@ -65,9 +66,9 @@ PolygonsD GetResultFromLua(lua_State* L)
 }
 
 void SetupLuaEnvironment(lua_State* L, const PolygonsD& current_layer, const PolygonsD& prev_layer, float layer_height,
-                         const SupportConfig& config)
+                         const SupportConfig& config, LuaTrust trust)
 {
-    luaL_openlibs(L);
+    OpenStdLibs(L, trust);
 
     // Register polygon helper functions
     RegisterLuaPolygonOperations(L);
@@ -119,7 +120,11 @@ PolygonsD LuaSupport::Generate(const PolygonsD& current_layer, const PolygonsD& 
         throw RuntimeError("LuaSupport: failed to create Lua state");
     }
 
-    SetupLuaEnvironment(L.get(), current_layer, prev_layer, layer_height, config);
+    // The script is either a file the caller named or text the caller handed over, and only a file that
+    // lives in a host preset directory keeps the full standard library.
+    const LuaTrust trust = source_type_ == SourceType::File ? ClassifyLuaTrust(script_file_.string())
+                                                            : ClassifyLuaTrust({}, script_);
+    SetupLuaEnvironment(L.get(), current_layer, prev_layer, layer_height, config, trust);
 
     // Register external 2D+3D functions for support stage
     for (auto& reg : ext_regs_)

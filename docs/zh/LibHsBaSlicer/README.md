@@ -14,7 +14,7 @@ LibHsBaSlicer 是 HsBaSlicer 的核心 C++ 库，提供完整的切片流水线�
 - **Transfer（文件传输）** - 远程执行器文件传输（连接池化 TCP 传输）
 - **ParamStore（工艺参数存储）** - 将各流水线工艺参数结构体写入/读取数据库以供复用，同时提供反射驱动的 PipelineConfig ↔ JSON 编解码（`config_json_ops.hpp`）
 - **Pipeline（工艺编排内核）** - DllHsBaSlicer（C ABI）与 ModuleHsBaSlicer（C++20 模块）共同调用的阶段逻辑内核，两个表面行为一致
-- **Extends（扩展注册）** - 外部 Lua 函数注册池、事件回调与 C++ 事件源
+- **Extends（扩展注册）** - 外部 Lua 函数注册池、事件回调与 C++ 事件源，另导出自定义流水线环境与 [Lua 受限策略](#lua-受限策略)的权威存储
 
 ## 架构
 
@@ -29,7 +29,7 @@ LibHsBaSlicer
 ├── Transfer/      远程文件传输（连接池化）
 ├── Pipeline/      供 Dll（C ABI）与 Module（C++20 模块）共享的工艺编排内核
 ├── ParamStore/    工艺参数写入/读取 + PipelineConfig ↔ JSON 反射编解码（封装 fileoperator ParamStore）
-└── Extends/       外部 Lua 函数注册 + C++ 事件源（Zipper/DB）
+└── Extends/       外部 Lua 函数注册 + C++ 事件源（Zipper/DB）+ 自定义流水线环境与 Lua 策略桥接
 ```
 
 ## 使用方法
@@ -108,6 +108,54 @@ AddEventCallback("zipper.on_add", [](lua_State* L) {
 | Fill（填充） | 2D |
 | SLS Output（SLS 输出） | File |
 | SLA Output（SLA 输出） | 2D + File |
+
+## Lua 受限策略
+
+策略本体在 `utils/LuaSandbox.hpp`（header-only，`HsBaSlicerUtils`）。它与 `LuaNewObject.hpp` 同层，所以 `2D/`、`paths/`、`support/`、`meshmodel/`、本模块都只向下依赖它，不产生反向依赖。三级判定：
+
+- **进程策略**（`int flags` 位图）：`open`（默认 0）/ `standard`（STD|FS|PACK）/ `strict`（再加 DB|DLL），只有宿主能设
+- **脚本来源**（`LuaTrust`）：`Trusted` / `Untrusted`，在**创建 `lua_State` 的那一处**就地判定
+- **有效策略** = 进程策略 ∧ 来源可信度：`Trusted` 一律等价于 `luaL_openlibs`，只有受限进程里的不可信脚本才被收紧
+
+| API | 作用 |
+| --- | --- |
+| `SetLuaPolicy(flags, preset_dirs)` | 设置位图；`std::string_view` 重载接受 `;` 分隔列表并**替换**现有目录 |
+| `AddLuaPresetDir(dir)` / `AddLuaDeniedDir(dir)` | 追加一个预设根 / 标记一个永不可信目录 |
+| `GetLuaPolicyFlags()` / `GetLuaPresetDirs()` / `LuaPolicyName(flags)` | 读回当前状态，供能力位与日志使用 |
+| `ParseLuaPolicyName(name)` | `open`/`none`/`off`/`standard`/`strict`/十进制 → 位图，无法识别返回 `-1` |
+| `IsLuaPresetScript(path)` | 解析后的路径是否落在某个预设根内（`..` 逃逸、相对路径、`/`-`\`、Windows 盘符大小写、符号链接均已处理） |
+| `ClassifyLuaTrust(script_path, inline_text)` | 取较弱者：内联文本非空 ⇒ `Untrusted`；预设根内的纯路径运行 ⇒ `Trusted` |
+| `LuaPresetScope` | 线程局部 RAII：外层自己读了预设文件时，为接下来建立的 state 担保来源可信 |
+| `EffectiveLuaFlags(trust)` / `LuaPolicyBlocked(bit, trust)` | 注册点据此判断该跳过哪个库 |
+| `OpenStdLibs(L, trust)` | 替代 `luaL_openlibs`，并把 trust/flags 打戳到 registry |
+| `GetLuaStateFlags(L)` / `GetLuaStateTrust(L)` | 取回某个 state 的实际策略 |
+| `AddLuaFsScope(L, dir)` | 登记本次运行的一个允许读写目录（可多次） |
+| `IsLuaPathAllowed(L, path, for_write)` | `FS`/`PACK` 的路径域检查，读写同域 |
+
+### 各层装配
+
+`OpenStdLibs(L, ClassifyLuaTrust(<该点已有的脚本路径>, <内联文本或空>))` 共替换了 13 个文件里的 27 处 `luaL_openlibs`：`meshmodel/FullTopoModel.cpp`（4）、`paths/imagespath.cpp`（4）、`paths/layerspath.cpp`（4）、`2D/ImageToPolygons.cpp`（2）、`2D/PolygonFill.cpp`（2）、`paths/pointspath.cpp`（2）、`paths/robotpath.cpp`（2）、`LibHsBaSlicer/Floor/sla_floor.cpp`（2），以及 `LibHsBaSlicer/Extends/lua_pipeline.cpp`、`LibHsBaSlicer/Path/path_optimizer.cpp`、`paths/gcodepath.cpp`、`paths/weldrobotpath.cpp`、`support/LuaSupport.cpp`（各 1）。`tests/` 与 `samples/` 里的宿主代码自己建 state，保持 `luaL_openlibs` 不改。
+
+本模块 `Extends/lua_pipeline.cpp` 里的 `SetupLuaPipelineEnvironment` 另承两件事：置 `DB` 时不注册 SQLite/MySQL/PostgreSQL 适配器与 `ParamStore`，置 `DLL` 时不注册 `DllLoader`（与编译期 `HSBA_NO_DLL_LOADER` 互补）；`RunLuaPipeline` 在建立 state 后把 `output_path` 与 `model_path` 的父目录登记为文件域。`readFile`/`writeFile` 在入口调 `IsLuaPathAllowed`，越界抛可捕获的 Lua 错误（文案点名 `blocked by the Lua policy`）而不是静默返回 nil。`Zipper`/`Bit7zZipper` 的 `AddFile`/`Save` 在 `fileoperator/LuaAdapter.cpp` 里受同一域约束。打包类站点本身（`paths/imagespath.cpp`、`paths/layerspath.cpp` 里接受内联脚本的 `Save` 重载）在开完库后立刻把本次要产出的归档所在目录登记为文件域，否则受限作业连自己该写的文件都写不出来。
+
+### 状态归属：桥接导出
+
+`LuaSandbox.hpp` 是 header-only，它的 `inline` 函数内的 static store 是**每镜像一份**而不是每进程一份。默认 `BUILD_SHARED_LIBS=ON` 下 `utils` 静态链进了 `LibHsBaSlicer.dll`、`DllHsBaSlicer.dll` 与 `HsBaSlicerRestApi.exe` 三个镜像，而所有 `lua_State` 都在 `LibHsBaSlicer.dll` 内创建——所以该镜像的 store 是权威的，其余副本无效。本模块因此导出一组桥接函数（`Extends/lua_pipeline.hpp`，`HSBA_SLICER_LIB_API`）：
+
+```cpp
+namespace HsBa::Slicer {
+HSBA_SLICER_LIB_API int SetLuaPipelinePolicy(const char* policy, const char* preset_dirs);
+HSBA_SLICER_LIB_API int GetLuaPipelinePolicyFlags();
+HSBA_SLICER_LIB_API const char* GetLuaPipelinePolicyName();
+HSBA_SLICER_LIB_API int GetLuaPipelinePresetDirCount();
+HSBA_SLICER_LIB_API void AddLuaPipelinePresetDir(const char* dir);
+HSBA_SLICER_LIB_API void AddLuaPipelineDeniedDir(const char* dir);
+}
+```
+
+`DllHsBaSlicer` 的 `HsBaSetLuaPolicy()` 等 C ABI（见 [DllHsBaSlicer 模块](../DllHsBaSlicer/README.md#lua-受限策略预设脚本豁免)）全部转发到这里，而不是写自己那份副本；`BUILD_SHARED_LIBS=OFF` 时桥接退化为同镜像直调，语义不变。per-state 的 trust/flags/scope 存在 Lua registry（`LUA_REG_TRUST`/`LUA_REG_FLAGS`/`LUA_REG_SCOPE`），随 state 本体跨镜像安全。这一约束由 `tests/GuiApi/lua_policy_cabi_test.cpp` 端到端实证：本进程调 `HsBaSetLuaPolicy("strict", …)` 后走 `HsBaRunCustomPipeline()` 必须能看到策略生效。
+
+> 策略收紧的是越权能力，不是可用性：不做资源配额（Lua 无法安全中断），也不构成沙箱。完整边界见 [restapi/README.md 的 Lua 受限策略](../restapi/README.md#lua-受限策略)。
 
 ## C++ 事件源注册
 

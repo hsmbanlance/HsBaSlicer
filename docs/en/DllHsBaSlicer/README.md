@@ -50,6 +50,7 @@ All public headers are exported to `include/HsBaSlicer/` in the install tree.
 | `param_store_pipeline.h` | Process-parameter store pipeline interface (save/load) |
 | `config_json_pipeline.h` | Reflection-driven PipelineConfig ↔ JSON codec (default JSON, encode, decode) |
 | `custom_pipeline.h` | Custom Lua pipeline interface (sync/async) |
+| `lua_policy.h` | Lua security policy interface (host-side switch, preset-script exemption, capability queries) |
 | `pipeline_convert.h` | Proto serialized bytes ↔ C struct conversion |
 | `lua_register.h` | Lua extension function registration (2D/3D/File/Event callbacks) |
 | `event_source_register.h` | C++ event source registration (Zipper progress / DB events) |
@@ -647,6 +648,8 @@ void HsBaFreeCustomPipelineResult(HsBaCustomPipelineResult_t* result);
 
 Injected globals: `HsBa` (operations table), `model_name`, `model_path`, `output_path`, `pipeline_config`, `pipeline_entry`. The pooled libraries (`PolygonOperations`, `Support`, `PolygonFill`, `PathOptimize`, `Zipper`, `Cipher`, `SQLiteAdapter`, ...) are available as well.
 
+> If the host has tightened the process through [`lua_policy.h`](#lua-policy-with-preset-script-exemption), then `pipeline_lua_source` (inline text) and a `pipeline_lua_script` outside the preset directories run in a confined environment: some standard libraries, some file-flavoured `HsBa` operations and the database/loader registrations are absent or restricted. A host that never calls the policy API keeps the full environment, which is the historical behaviour of every single-machine DLL build.
+
 `HsBa` operations (coordinates in mm):
 
 | Group | Operations |
@@ -887,6 +890,46 @@ int main(void) {
     initialize();
     HsBaAdd3DFunction(register_my_functions);  // Register for slice/support stages
     // ... run pipeline
+    return 0;
+}
+```
+
+### Lua Policy (with Preset Script Exemption)
+
+A host whose scripts do not come from a trusted source (the REST server is the canonical one) can tighten the Lua environment at startup; a single-machine DLL consumer that never calls these functions keeps the previous behaviour, since the policy defaults to `HSBA_LUA_POLICY_NONE` = everything open. The policy is deliberately **not** a configuration field: it is absent from `HsBaCustomPipelineConfig_t`, no request body can influence it, and only the host process can set it.
+
+```c
+int         HsBaSetLuaPolicy(const char* policy, const char* preset_dirs);  /* 0 accepted, -1 unknown name */
+void        HsBaAddLuaPresetDir(const char* dir);   /* append one trusted script directory */
+void        HsBaAddLuaDeniedDir(const char* dir);   /* mark a directory as never trusted */
+int         HsBaGetLuaPolicyFlags(void);            /* current flag bitmap */
+const char* HsBaGetLuaPolicyName(void);             /* "open" / "standard" / "strict" / "custom" */
+int         HsBaGetLuaPresetDirCount(void);         /* registered preset directories */
+```
+
+| Flag | Value | What it takes away from an untrusted script |
+| --- | --- | --- |
+| `HSBA_LUA_POLICY_STD` | 1 | `os`/`io`/`debug`/`package` stay closed; `load`/`loadfile`/`dofile` come from `base` and are nilled as well |
+| `HSBA_LUA_POLICY_FS` | 2 | `HsBa.readFile`/`writeFile` confined to the directories registered for the run |
+| `HSBA_LUA_POLICY_PACK` | 4 | The `AddFile`/`Save` of `Zipper`/`Bit7zZipper` confined to the same domain |
+| `HSBA_LUA_POLICY_DB` | 8 | The SQLite/MySQL/PostgreSQL adapters and `ParamStore` are not registered |
+| `HSBA_LUA_POLICY_DLL` | 16 | The runtime `DllLoader` is not registered (complements the compile-time `HSBA_NO_DLL_LOADER`) |
+
+`policy` accepts `"open"`, `"standard"` (STD|FS|PACK, the REST default), `"strict"` (standard plus DB|DLL), or the decimal value of the bits above; NULL/"" leaves the bitmap untouched. `preset_dirs` is semicolon separated and **replaces** the list, NULL/"" keeps it — use `HsBaAddLuaPresetDir()` to append. On `-1` neither the policy nor the list changes, and callers should treat it as a configuration error rather than ignore it.
+
+The policy only touches scripts whose origin cannot be trusted: a path inside a preset directory keeps full power, `pipeline_lua_source` is never trusted, and inline text shares one `lua_State` with the script path of the same run, so the weaker source decides. For the classification rules, the file-domain boundary and why this **is not a sandbox**, see [Lua policy in restapi/README.md](../restapi/README.md#lua-policy) and [The confined environment in lua_pipeline_api.md](../lua_pipeline_api.md#the-confined-environment).
+
+> **Where the state lives**: the policy is stored in the binary image that creates `lua_State`. With the default `BUILD_SHARED_LIBS=ON` every Lua environment is built inside `LibHsBaSlicer.dll`, so this C ABI is a forwarding layer that writes into the `HsBa::Slicer::SetLuaPipelinePolicy()` bridges exported by `LibHsBaSlicer` (see the [LibHsBaSlicer module](../LibHsBaSlicer/README.md)); with `BUILD_SHARED_LIBS=OFF` the calls stay inside one image. Hosts need not care about the forwarding, but must set the policy in the same process **before** the first pipeline runs — a state that is already running does not pick up a new value.
+
+```c
+#include "initialize.h"
+#include "lua_policy.h"
+
+int main(void) {
+    initialize();
+    if (HsBaSetLuaPolicy("standard", "C:\\HsBa\\presets") != 0) { /* configuration error: stop */ }
+    HsBaAddLuaDeniedDir("D:\\rest\\upload");   /* the upload pool is never a preset root */
+    // ... run pipelines
     return 0;
 }
 ```

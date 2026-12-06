@@ -7,6 +7,7 @@
 ## 目录
 
 - [两种 Lua 运行环境](#两种-lua-运行环境)
+- [受限运行环境](#受限运行环境)
 - [通用几何数据类型](#通用几何数据类型)
 - [A. 自定义流水线环境（`HsBa` 算子表）](#a-自定义流水线环境hsba-算子表)
 - [B. 通用共享库（所有环境均可用）](#b-通用共享库所有环境均可用)
@@ -27,6 +28,41 @@ HsBaSlicer 中的 Lua 脚本按用途分为两类：
 | **内置流水线阶段替换（Stage Hook）** | 仅替换内置流水线中某个阶段（支撑/填充/地板/导出）的算法，阶段顺序仍由 C++ 固定 | 由对应内置流水线在阶段处加载脚本并调用约定的函数 | 该阶段注入的少量全局变量 + 通用共享库 |
 
 两类环境都会注册 [通用共享库](#b-通用共享库所有环境均可用)（`PolygonOperations`、`Support`、`PolygonFill`、`PathOptimize`、`Cipher`、`Zipper`、数据库适配器等）。区别仅在于 `HsBa` 算子表**只在自定义流水线环境**中存在。两条后处理流水线（MACHINE / COATING）的脚本入口属于第二类，见 [C.5](#c5-后处理流水线切削磨与涂层)。
+
+---
+
+## 受限运行环境
+
+宿主进程可以安装一个 Lua 受限策略（REST 服务默认 `standard`，配置与预设豁免目录见
+[restapi/README.md](restapi/README.md#lua-受限策略)，单机 DLL / CLI / module 消费者不调
+`HsBaSetLuaPolicy()` 就仍是全开环境）。策略只作用于**来源不可信**的脚本：判定在创建
+`lua_State` 的那一处完成，`ClassifyLuaTrust(脚本路径, 内联文本)` 取两者中较弱的一方。
+
+被收紧的 state 里可用的标准库只有 `base`（减去 `load` / `loadfile` / `dofile`）、`coroutine`、
+`table`、`string`、`math`、`utf8`：
+
+| 面 | 不可信脚本 | 说明 |
+|------|------|------|
+| `os` / `io` / `debug` / `package` | 不存在（`nil`） | `debug` 与 `package` 必须和 `os`/`io` 一起去掉：留 `package` 就能 `require("io")` 从 `_LOADED` 装回来，留 `debug` 就能 `debug.getregistry()` 改写自身封印 |
+| `require` / `load` / `loadstring` / `dofile` / `loadfile` | 不存在 | 调用它们得到 `attempt to call a nil value`，而不是静默返回 nil |
+| `HsBa.readFile` / `HsBa.writeFile` | 限定在宿主为本次运行登记的目录 | 越界抛可捕获的 Lua 错误，文案 `<readFile\|writeFile> blocked by the Lua policy` |
+| `Zipper:AddFile` / `:Save`、`Bit7zZipper:AddFile` / `:Save` | 同一文件域 | 归档条目读进来是一次读，归档写出去是一次写，两侧共用一套边界 |
+| `SQLiteAdapter` / `MySQLAdapter` / `PostgreSQLAdapter` / `ParamStore` | `strict` 档下根本不注册 | REST 已有 `/api/params` 通道，脚本无需直连数据库 |
+| `DllLoader` | `strict` 档下不注册 | 与编译期 `HSBA_NO_DLL_LOADER` 互补 |
+| `HsBa` 业务算子 | 全部可用 | slice/fill/support/export 是功能本身，不在屏蔽范围 |
+
+文件域的具体边界：`output_path` 的父目录与 `model_path` 的父目录（对 REST 作业而言就是 per-job
+上传子目录与输出目录）；一个都没登记时回落到进程工作目录，所以「从不登记」并不能自我放宽。
+预设目录可读不可写：脚本可以被宿主加载，不能替换宿主下次要加载的资产。
+打包类入口（`ImagesPath::Save` / `LayersPath::Save` 接受内联脚本的重载）另外把**本次要写出的归档文件所在目录**
+登记进域内：受限脚本可以往自己的产物里装条目，不能越过它写到别处。
+
+来源判定规则：内联文本（`pipeline_lua_source`）永远不可信，且与同一次运行的脚本路径共享一个
+state，取较弱者；只有「只给路径、且路径落在 `[lua] preset_dirs` 内」的运行才拿到全开环境。
+`[upload] dir` 永不是预设根。指向预设根之外的脚本路径不会被拒绝——作业照跑，只是按不可信执行。
+
+策略不是沙箱：Lua 无法被安全中断，`while true do end` 仍能占死一个 worker；这里屏蔽的是越权
+能力，不是拒绝服务。
 
 ---
 
@@ -72,8 +108,8 @@ HsBaSlicer 中的 Lua 脚本按用途分为两类：
 | `HsBa.progress(percent[, stage])` | — | 向 C++ 上报进度百分比与阶段名 |
 | `HsBa.setLayers(n)` | — | 上报总层数（回填到 C++ 结果 `total_layers`） |
 | `HsBa.setOutputPath(path)` | — | 上报实际输出路径（回填到 C++ 结果 `output_path`） |
-| `HsBa.readFile(path)` | string \| nil | 读取文件内容，失败返回 `nil` |
-| `HsBa.writeFile(path, content)` | true | 以二进制覆盖写入文件，无法打开时抛出 Lua 错误 |
+| `HsBa.readFile(path)` | string \| nil | 读取文件内容，失败返回 `nil`；受限运行只能读本次运行登记的目录与预设目录 |
+| `HsBa.writeFile(path, content)` | true | 以二进制覆盖写入文件，无法打开时抛出 Lua 错误；受限运行只能写本次运行登记的目录 |
 
 ### A.3 模型管理
 

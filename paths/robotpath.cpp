@@ -11,6 +11,7 @@
 #include <string>
 
 #include "utils/LuaNewObject.hpp"
+#include "utils/LuaSandbox.hpp"
 #include <lua.hpp>
 #include <utility>
 
@@ -123,7 +124,7 @@ std::string RobotPath::ToString(std::string_view script, const std::function<voi
     {
         throw RuntimeError("Lua init failed");
     }
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}, script));
     if (lua_reg)
     {
         lua_reg(L.get());
@@ -411,7 +412,7 @@ std::string RobotPath::ToString(std::string_view script, std::string_view funcNa
     {
         throw RuntimeError("Lua init failed");
     }
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}, script));
     if (lua_reg)
     {
         lua_reg(L.get());
@@ -495,6 +496,8 @@ std::string RobotPath::ToString(std::string_view script, std::string_view funcNa
 std::string RobotPath::ToString(const std::filesystem::path& script_file, const std::string_view funcName,
                                 const std::function<void(lua_State*)>& lua_reg) const
 {
+    // Vouch for text that came out of a host preset script; the inline overload below builds the state.
+    const LuaPresetScope preset_scope(IsLuaPresetScript(script_file.string()));
     std::ifstream const ifs(script_file, std::ios::binary);
     if (!ifs)
     {

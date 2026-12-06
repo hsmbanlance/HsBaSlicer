@@ -10,6 +10,7 @@
 #include <sstream>
 
 #include "utils/LuaNewObject.hpp"
+#include "utils/LuaSandbox.hpp"
 #include <lua.hpp>
 
 #include "base/error.hpp"
@@ -107,7 +108,9 @@ std::string WeldRobotPath::ToString(std::string_view script, const std::function
     {
         throw RuntimeError("Lua init failed");
     }
-    luaL_openlibs(L.get());
+    // The script arrives as source text, so there is no host path to vouch for it here; a caller that
+    // read it out of a preset file is expected to hold a LuaPresetScope while invoking us.
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}, script));
     if (lua_reg)
     {
         lua_reg(L.get());

@@ -21,6 +21,7 @@
 #include "base/ModelFormat.hpp"
 #include "base/error.hpp"
 #include "utils/LuaNewObject.hpp"
+#include "utils/LuaSandbox.hpp"
 
 namespace HsBa::Slicer
 {
@@ -1030,7 +1031,8 @@ Polygons FullTopoModel::SliceLua(const std::string& script, const float height,
     auto L = MakeUniqueLuaState();
     if (!L)
         throw RuntimeError("Lua init failed");
-    luaL_openlibs(L.get());
+    // The script arrived as inline text, so its origin is whatever handed this call the string.
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}, script));
 
     // Register external 3D functions for slice stage
     for (auto& reg : ext_regs)
@@ -1078,7 +1080,7 @@ UnSafePolygons FullTopoModel::UnSafeSliceLua(const std::string& script, const fl
     auto L = MakeUniqueLuaState();
     if (!L)
         throw RuntimeError("Lua init failed");
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}, script));
 
     // Register external 3D functions for slice stage
     for (auto& reg : ext_regs)
@@ -1135,7 +1137,7 @@ Polygons FullTopoModel::SliceLua(const std::string& script, const std::string& f
     auto L = MakeUniqueLuaState();
     if (!L)
         throw RuntimeError("Lua init failed");
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}, script));
 
     // Register external 3D functions for slice stage
     for (auto& reg : ext_regs)
@@ -1191,7 +1193,7 @@ Polygons FullTopoModel::SliceLua(const std::filesystem::path& script_file, const
     auto L = MakeUniqueLuaState();
     if (!L)
         throw RuntimeError("Lua init failed");
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust(script_file.string()));
 
     // Register external 3D functions for slice stage
     for (auto& reg : ext_regs)

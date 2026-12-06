@@ -352,6 +352,37 @@ if(HSBA_RUN_TESTS_AFTER_BUILD)
   )
 endif()
 
+# lua sandbox test (utils/LuaSandbox.hpp: the policy-aware standard library opener, the state stamp and
+# the file domain). Header-only state plus Lua, so the static modules are not needed and must not be
+# pulled in - the case asserts what a freshly opened environment contains.
+add_executable(lua_sandbox_test LuaSandbox/lua_sandbox_test.cpp)
+
+target_link_libraries(lua_sandbox_test
+	HsBaSlicerBase
+    HsBaSlicerUtils
+	Boost::unit_test_framework
+	${LUA_LIBRARIES}
+)
+
+target_include_directories(lua_sandbox_test PRIVATE ${LUA_INCLUDE_DIR} ${CMAKE_SOURCE_DIR})
+
+target_compile_definitions(lua_sandbox_test
+  PRIVATE
+      BOOST_TEST_DYN_LINK
+  )
+
+enable_testing()
+add_test(
+  NAME lua_sandbox_test
+  COMMAND $<TARGET_FILE:lua_sandbox_test>
+  )
+
+if(HSBA_RUN_TESTS_AFTER_BUILD)
+  add_custom_command(TARGET lua_sandbox_test POST_BUILD
+    COMMAND ${CMAKE_CTEST_COMMAND} -V -R lua_sandbox_test
+  )
+endif()
+
 set(ALL_TEST_TARGETS
   any_object_test
   anyvisit_test
@@ -384,6 +415,7 @@ set(ALL_TEST_TARGETS
   model_loader_test
   openvdb_model_test
   lua_common_types_test
+  lua_sandbox_test
   param_store_test
   hull_2d_test
   gcode_path_test
@@ -1671,6 +1703,13 @@ if(TARGET DllHsBaSlicer)
     )
   endif()
 
+  # Policy contrast (same binary, second ctest entry, like the HSBA_PIPELINE_THREADS=1 parity entries):
+  # the suite installs "strict" through the C ABI before its first state exists, so passing here proves
+  # that the confinement costs the pipeline surface nothing - the scripts never ask for os/io/db.
+  add_test(NAME gui_custom_pipeline_test_confined COMMAND $<TARGET_FILE:gui_custom_pipeline_test>)
+  set_tests_properties(gui_custom_pipeline_test_confined PROPERTIES
+      ENVIRONMENT "HSBA_TEST_LUA_POLICY=strict")
+
   # subtractive post-processing through the C ABI (band planning, G-code writer, cancellation)
   add_executable(gui_machine_pipeline_test
       GuiApi/machine_pipeline_test.cpp
@@ -1786,6 +1825,32 @@ if(TARGET DllHsBaSlicer)
       COMMAND ${CMAKE_CTEST_COMMAND} -V -R gui_triangle_export_test
     )
   endif()
+
+  # Lua policy through the C ABI (HsBaSetLuaPolicy and friends). Deliberately linked without
+  # HsBaSlicerUtils: the only evidence that counts is what a run started inside the DLL sees, since
+  # HsBaSlicerUtils is also statically linked into the REST executable and would carry its own copy.
+  add_executable(gui_lua_policy_cabi_test
+    GuiApi/lua_policy_cabi_test.cpp
+  )
+
+  target_link_libraries(gui_lua_policy_cabi_test
+      PRIVATE
+      DllHsBaSlicer
+      HsBaPipelineTypes
+      Boost::unit_test_framework
+  )
+
+  target_include_directories(gui_lua_policy_cabi_test PRIVATE ${CMAKE_SOURCE_DIR})
+  target_compile_definitions(gui_lua_policy_cabi_test PRIVATE BOOST_TEST_DYN_LINK)
+
+  enable_testing()
+  add_test(NAME gui_lua_policy_cabi_test COMMAND $<TARGET_FILE:gui_lua_policy_cabi_test>)
+
+  if(HSBA_RUN_TESTS_AFTER_BUILD)
+    add_custom_command(TARGET gui_lua_policy_cabi_test POST_BUILD
+      COMMAND ${CMAKE_CTEST_COMMAND} -V -R gui_lua_policy_cabi_test
+    )
+  endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -1893,4 +1958,15 @@ if(HSBA_BUILD_REST_API)
   target_compile_definitions(restapi_endpoint_http_test PRIVATE BOOST_TEST_DYN_LINK)
   enable_testing()
   add_test(NAME restapi_endpoint_http_test COMMAND $<TARGET_FILE:restapi_endpoint_http_test>)
+
+  # lua_policy_test ([lua] ini parsing, environment precedence, preset path containment and the rule
+  # that an uploaded script is never a host preset script)
+  add_executable(restapi_lua_policy_test
+    RestApi/lua_policy_test.cpp)
+  target_link_libraries(restapi_lua_policy_test PRIVATE
+    HsBaSlicerRestApi
+    Boost::unit_test_framework)
+  target_compile_definitions(restapi_lua_policy_test PRIVATE BOOST_TEST_DYN_LINK)
+  enable_testing()
+  add_test(NAME restapi_lua_policy_test COMMAND $<TARGET_FILE:restapi_lua_policy_test>)
 endif()

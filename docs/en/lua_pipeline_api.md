@@ -7,6 +7,7 @@ This document collects the **Lua APIs available inside the various slicing pipel
 ## Table of Contents
 
 - [Two Lua runtime environments](#two-lua-runtime-environments)
+- [The confined environment](#the-confined-environment)
 - [Common geometry data types](#common-geometry-data-types)
 - [A. Custom-pipeline environment (the `HsBa` operation table)](#a-custom-pipeline-environment-the-hsba-operation-table)
 - [B. Shared libraries (available in every environment)](#b-shared-libraries-available-in-every-environment)
@@ -27,6 +28,47 @@ Lua scripts in HsBaSlicer fall into two categories by purpose:
 | **Built-in stage hook** | Replace only the algorithm of one stage (support / fill / floor / export) of a built-in pipeline; the stage order stays fixed in C++ | The corresponding built-in pipeline loads the script and calls the agreed function | A few stage-specific globals + shared libraries |
 
 Both environments register the [shared libraries](#b-shared-libraries-available-in-every-environment) (`PolygonOperations`, `Support`, `PolygonFill`, `PathOptimize`, `Cipher`, `Zipper`, database adapters, etc.). The only difference is that the `HsBa` operation table exists **exclusively in the custom-pipeline environment**. The script entries of the two post-processing pipelines (MACHINE / COATING) belong to the second category; see [C.5](#c5-post-processing-pipelines-subtractive-and-coating).
+
+---
+
+## The confined environment
+
+A host process can install a Lua policy (the REST server defaults to `standard`; see
+[restapi/README.md](restapi/README.md#lua-policy) for the configuration and the preset exemption, while a
+single-machine DLL / CLI / module consumer that never calls `HsBaSetLuaPolicy()` keeps the full
+environment). The policy applies only to scripts whose **origin cannot be trusted**: the verdict is taken
+where the `lua_State` is created, by `ClassifyLuaTrust(script_path, inline_text)`, which keeps the weaker
+of the two sources.
+
+A confined state has only `base` (minus `load` / `loadfile` / `dofile`), `coroutine`, `table`, `string`,
+`math` and `utf8`:
+
+| Surface | Untrusted script | Notes |
+|---------|------------------|-------|
+| `os` / `io` / `debug` / `package` | absent (`nil`) | `debug` and `package` go *with* `os` and `io`: keep `package` and `require("io")` restores the library out of `_LOADED`, keep `debug` and `debug.getregistry()` rewrites the state's own confinement |
+| `require` / `load` / `loadstring` / `dofile` / `loadfile` | absent | Calling one yields `attempt to call a nil value` rather than a silent nil |
+| `HsBa.readFile` / `HsBa.writeFile` | limited to the directories the host registered for the run | An escape raises a catchable Lua error reading `<readFile\|writeFile> blocked by the Lua policy` |
+| `Zipper:AddFile` / `:Save`, `Bit7zZipper:AddFile` / `:Save` | the same file domain | An archive entry staged in is a read and the archive written out is a write, so both halves share one boundary |
+| `SQLiteAdapter` / `MySQLAdapter` / `PostgreSQLAdapter` / `ParamStore` | not registered at all under `strict` | REST already has the `/api/params` channel, so a script needs no direct database access |
+| `DllLoader` | not registered under `strict` | The runtime counterpart of the compile-time `HSBA_NO_DLL_LOADER` |
+| `HsBa` business operators | all available | slice/fill/support/export are the feature, not the risk |
+
+The file domain in detail: the parent of `output_path` and the parent of `model_path` (for a REST job that
+is its per-job upload subdirectory and its output directory). When nothing was registered the process
+working directory is the confinement, so a run cannot widen itself by never registering. Preset directories
+are readable and never writable: a host script may be loaded, a run may not replace the asset the host
+loads next time.
+The packaging entry points (`ImagesPath::Save` / `LayersPath::Save` taking an inline script) additionally register
+the directory of the archive they were asked to write: a confined script may stage entries into its own output,
+never somewhere past it.
+
+Origin rules: inline text (`pipeline_lua_source`) is never trusted and shares one interpreter with the
+script path of the same run, so the weaker source decides; only a path-only run whose file lies inside
+`[lua] preset_dirs` gets the full environment. `[upload] dir` is never a preset root. A script path outside
+a preset root is not rejected — the job runs, it merely runs confined.
+
+The policy is not a sandbox: Lua cannot be interrupted safely, so `while true do end` still occupies a
+worker. What is taken away is privilege, not availability.
 
 ---
 
@@ -72,8 +114,8 @@ The custom pipeline is the only environment that owns the global `HsBa` table. T
 | `HsBa.progress(percent[, stage])` | — | Report progress percentage and stage name to C++ |
 | `HsBa.setLayers(n)` | — | Report total layer count (mirrored into the C++ result `total_layers`) |
 | `HsBa.setOutputPath(path)` | — | Report the actual output path (mirrored into the C++ result `output_path`) |
-| `HsBa.readFile(path)` | string \| nil | Read file content, returns `nil` on failure |
-| `HsBa.writeFile(path, content)` | true | Overwrite file in binary mode; raises a Lua error if it cannot be opened |
+| `HsBa.readFile(path)` | string \| nil | Read file content, returns `nil` on failure; a confined run may read the registered directories and the preset ones |
+| `HsBa.writeFile(path, content)` | true | Overwrite file in binary mode; raises a Lua error if it cannot be opened, or if a confined run writes outside its directories |
 
 ### A.3 Model management
 

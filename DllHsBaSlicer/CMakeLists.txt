@@ -47,6 +47,8 @@ if(IOS OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
   pipeline_convert.cpp
   lua_register.h
   lua_register.cpp
+  lua_policy.h
+  lua_policy.cpp
   event_source_register.h
   event_source_register.cpp
   version_info.h
@@ -98,6 +100,8 @@ else()
   pipeline_convert.cpp
   lua_register.h
   lua_register.cpp
+  lua_policy.h
+  lua_policy.cpp
   event_source_register.h
   event_source_register.cpp
   version_info.h

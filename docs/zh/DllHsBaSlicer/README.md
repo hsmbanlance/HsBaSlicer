@@ -50,6 +50,7 @@ LibHsBaSlicer  ← C++ 静态库：预处理 / 切片 / 支撑 / 填充 / 路径
 | `param_store_pipeline.h` | 工艺参数存储流水线接口（写入/读取） |
 | `config_json_pipeline.h` | 反射驱动的 PipelineConfig ↔ JSON 编解码（默认 JSON、编码、解码） |
 | `custom_pipeline.h` | 自定义 Lua 流水线接口（同步/异步） |
+| `lua_policy.h` | Lua 受限策略接口（宿主侧开关、预设目录豁免、能力查询） |
 | `pipeline_convert.h` | Proto 序列化字节 ↔ C 结构体转换 |
 | `lua_register.h` | Lua 扩展函数注册接口（2D/3D/File/事件回调） |
 | `event_source_register.h` | C++ 事件源注册接口（Zipper 进度 / DB 事件） |
@@ -608,6 +609,8 @@ void HsBaFreeCustomPipelineResult(HsBaCustomPipelineResult_t* result);
 
 注入的全局变量：`HsBa`（算子表）、`model_name`、`model_path`、`output_path`、`pipeline_config`、`pipeline_entry`；同时可用项目注册池中的 `PolygonOperations`、`Support`、`PolygonFill`、`PathOptimize`、`Zipper`、`Cipher`、`SQLiteAdapter` 等库。
 
+> 宿主若已通过 [`lua_policy.h`](#lua-受限策略预设脚本豁免) 收紧了进程，那么 `pipeline_lua_source`（内联文本）与不在预设目录内的 `pipeline_lua_script` 会跑在受限环境里：部分标准库、部分 `HsBa` 文件类算子与数据库/加载器注册会缺席或受限。不调策略接口时（单机 DLL 的全部历史行为）环境仍是全开的。
+
 `HsBa` 算子（坐标单位为 mm）：
 
 | 分组 | 算子 |
@@ -847,6 +850,46 @@ static void register_my_functions(lua_State* L) {
 int main(void) {
     initialize();
     HsBaAdd3DFunction(register_my_functions);  // 注册到切片/支撑阶段
+    // ... 运行流水线
+    return 0;
+}
+```
+
+### Lua 受限策略（预设脚本豁免）
+
+脚本来源不可信的宿主（REST 服务是最典型的一个）可以在启动时收紧 Lua 环境；单机 DLL 消费者不调用这组函数就保持历史行为，策略默认 `HSBA_LUA_POLICY_NONE` = 全开。策略**刻意不是**配置字段：`HsBaCustomPipelineConfig_t` 里没有它，请求体也无法影响它，只有宿主进程能设置。
+
+```c
+int         HsBaSetLuaPolicy(const char* policy, const char* preset_dirs);  // 0 接受，-1 档名无法识别
+void        HsBaAddLuaPresetDir(const char* dir);      // 追加一个预设（可信）脚本目录
+void        HsBaAddLuaDeniedDir(const char* dir);      // 标记一个永不可信的目录
+int         HsBaGetLuaPolicyFlags(void);               // 当前位图
+const char* HsBaGetLuaPolicyName(void);                // "open" / "standard" / "strict" / "custom"
+int         HsBaGetLuaPresetDirCount(void);            // 预设目录数量
+```
+
+| 位 | 值 | 对不可信脚本屏蔽的内容 |
+| --- | --- | --- |
+| `HSBA_LUA_POLICY_STD` | 1 | 不开 `os`/`io`/`debug`/`package`；`load`/`loadfile`/`dofile` 来自 `base`，一并置空 |
+| `HSBA_LUA_POLICY_FS` | 2 | `HsBa.readFile`/`writeFile` 限定在本次运行登记的目录 |
+| `HSBA_LUA_POLICY_PACK` | 4 | `Zipper`/`Bit7zZipper` 的 `AddFile`/`Save` 同域限制 |
+| `HSBA_LUA_POLICY_DB` | 8 | 不注册 SQLite/MySQL/PostgreSQL 适配器与 `ParamStore` |
+| `HSBA_LUA_POLICY_DLL` | 16 | 不注册运行时 `DllLoader`（与编译期 `HSBA_NO_DLL_LOADER` 互补） |
+
+`policy` 可取 `"open"` / `"standard"`（STD|FS|PACK，REST 默认档）/ `"strict"`（再加 DB|DLL），或上表位值的十进制字符串；NULL/"" 表示不改动位图。`preset_dirs` 是 `;` 分隔的**替换**语义，NULL/"" 保留现有列表，要追加请改用 `HsBaAddLuaPresetDir()`。返回 `-1` 时策略与列表都不变，调用方应当把它当作配置错误而不是忽略。
+
+策略只作用于来源不可信的脚本：落在预设目录内的路径保持全功能，`pipeline_lua_source` 永远不可信，且与同一次运行的脚本路径共用一个 `lua_State`——取较弱者。判定规则、文件域边界与「这不构成沙箱」的说明见 [restapi/README.md 的 Lua 受限策略](../restapi/README.md#lua-受限策略) 与 [lua_pipeline_api.md 的受限运行环境](../lua_pipeline_api.md#受限运行环境)。
+
+> **状态归属**：策略存放在创建 `lua_State` 的那个二进制镜像里。默认 `BUILD_SHARED_LIBS=ON` 时 Lua 环境全部在 `LibHsBaSlicer.dll` 内创建，因此这组 C ABI 只是转发层，实际写进 `LibHsBaSlicer` 导出的 `HsBa::Slicer::SetLuaPipelinePolicy()` 等桥接函数（见 [LibHsBaSlicer 模块](../LibHsBaSlicer/README.md)）；`BUILD_SHARED_LIBS=OFF` 时退化为同镜像直调。宿主不必关心这层转发，但必须在同一个进程里、任何流水线跑起来**之前**完成设置——已经在跑的 state 不会回头取新值。
+
+```c
+#include "initialize.h"
+#include "lua_policy.h"
+
+int main(void) {
+    initialize();
+    if (HsBaSetLuaPolicy("standard", "C:\\HsBa\\presets") != 0) { /* 配置错误，停下 */ }
+    HsBaAddLuaDeniedDir("D:\\rest\\upload");   // 上传目录永不是预设根
     // ... 运行流水线
     return 0;
 }

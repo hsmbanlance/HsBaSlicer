@@ -8,6 +8,7 @@
  * and the run silently took the other branch.
  * @author HsBa
  */
+#include <cstdio>
 #include <cstdlib>
 #include <sstream>
 #include <string>
@@ -17,10 +18,38 @@
 #include <boost/test/included/unit_test.hpp>
 
 #include "DllHsBaSlicer/custom_pipeline.h"
+#include "DllHsBaSlicer/lua_policy.h"
 #include "pipelinetypes/pipeline_types.h"
 
 namespace
 {
+/**
+ * @brief Install the policy the contrast ctest entry asks for, before the first state of the run exists.
+ *
+ * The claim this serves is that confinement costs no feature: the scripts below use only the libraries a
+ * restricted state keeps, so the same expectations have to hold under "strict" as under the default.
+ * Without HSBA_TEST_LUA_POLICY nothing is installed, which is the entry every build already runs and the
+ * reason its results are the reference for the contrast one. The assertion belongs to a test case: the
+ * framework has no current test to attach a failure raised here to, so reporting is done on stderr and
+ * the numbers themselves are re-checked by policy_requested_before_the_first_state.
+ */
+struct PolicyFixture
+{
+    PolicyFixture()
+    {
+        const char* const policy = std::getenv("HSBA_TEST_LUA_POLICY");
+        if (policy != nullptr && *policy != '\0')
+        {
+            const int rc = HsBaSetLuaPolicy(policy, nullptr);
+            std::fprintf(stderr, "[policy fixture] HsBaSetLuaPolicy(\"%s\") -> %d, flags 0x%x\n", policy, rc,
+                         HsBaGetLuaPolicyFlags());
+            std::fflush(stderr);
+        }
+    }
+};
+
+BOOST_GLOBAL_FIXTURE(PolicyFixture);  // NOLINT(bugprone-exception-escape)
+
 /**
  * @brief Raft the same two separate bodies four times, only the flag spelling differs.
  *
@@ -68,6 +97,26 @@ std::vector<int> ParseCounts(const std::string& text)
 }  // namespace
 
 BOOST_AUTO_TEST_SUITE(custom_pipeline)
+
+// The contrast entry's premise: the process policy really was installed before any state of the run
+// existed. Under the default entry no policy is requested, so nothing is asserted there.
+BOOST_AUTO_TEST_CASE(policy_requested_before_the_first_state)
+{
+    const char* const policy = std::getenv("HSBA_TEST_LUA_POLICY");
+    if (policy == nullptr || *policy == '\0')
+    {
+        BOOST_TEST_MESSAGE("HSBA_TEST_LUA_POLICY unset: the run keeps the default open policy");
+        return;
+    }
+    const int flags = HsBaGetLuaPolicyFlags();
+    BOOST_CHECK(flags != HSBA_LUA_POLICY_NONE);
+    // "strict" is the one the contrast entry passes; a name the ABI does not know must not silently mean
+    // "open", because then the contrast would compare an open run against itself.
+    if (std::string(policy) == "strict")
+    {
+        BOOST_CHECK(flags == HSBA_LUA_POLICY_STRICT);
+    }
+}
 
 // The hull flag has to be readable as the boolean it is documented to be, otherwise nothing below
 // the config reader can be trusted.

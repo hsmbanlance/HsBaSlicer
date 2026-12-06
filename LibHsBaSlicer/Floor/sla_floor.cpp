@@ -26,6 +26,7 @@
 #include "base/thread_pool.hpp"
 #include "paths/imagespath.hpp"
 #include "utils/LuaNewObject.hpp"
+#include "utils/LuaSandbox.hpp"
 
 namespace HsBa::Slicer
 {
@@ -168,7 +169,7 @@ HSBA_SLICER_LIB_API Polygons LuaCustomFloorByFile(const Polygons& bottom_layer, 
         throw RuntimeError("Failed to create Lua state");
     }
 
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust(script_path));
     RegisterLuaPolygonOperations(L.get());
     RegisterLuaPolygonFillFunctions(L.get());
     if (lua_reg)
@@ -250,7 +251,7 @@ HSBA_SLICER_LIB_API Polygons LuaCustomFloorByString(const Polygons& bottom_layer
         throw RuntimeError("Failed to create Lua state");
     }
 
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}, lua_script));
     RegisterLuaPolygonOperations(L.get());
     RegisterLuaPolygonFillFunctions(L.get());
     if (lua_reg)

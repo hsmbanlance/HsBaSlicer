@@ -14,7 +14,7 @@ LibHsBaSlicer is the core C++ library of HsBaSlicer, providing the full slicing 
 - **Transfer (File Transfer)** - Remote executor file transfer (pooled TCP connections)
 - **ParamStore (Process Parameter Store)** - Persist/reuse per-pipeline process-parameter structs by writing/reading a database, plus reflection-driven PipelineConfig ↔ JSON codec (`config_json_ops.hpp`)
 - **Pipeline (Orchestration Kernel)** - The shared stage-logic kernel that both `DllHsBaSlicer` (C ABI) and `ModuleHsBaSlicer` (C++20 module) call, so the two surfaces behave identically
-- **Extends (Extension Registration)** - External Lua function pools, event callbacks and C++ event sources
+- **Extends (Extension Registration)** - External Lua function pools, event callbacks and C++ event sources, plus the authoritative Lua-policy store behind the [confined environment](#the-lua-policy)
 
 ## Architecture
 
@@ -29,7 +29,7 @@ LibHsBaSlicer
 ├── Transfer/      Remote file transfer (pooled connections)
 ├── Pipeline/      Per-process orchestration kernel shared by Dll (C ABI) and Module (C++20 module)
 ├── ParamStore/    Process-parameter write/read + PipelineConfig ↔ JSON reflection codec (wraps fileoperator ParamStore)
-└── Extends/       External Lua function registration + C++ event sources (Zipper/DB)
+└── Extends/       External Lua function registration + C++ event sources (Zipper/DB) + the custom-pipeline environment and Lua policy bridges
 ```
 
 ## Usage
@@ -108,6 +108,55 @@ AddEventCallback("zipper.on_add", [](lua_State* L) {
 | Fill | 2D |
 | SLS Output | File |
 | SLA Output | 2D + File |
+
+## The Lua Policy
+
+The policy lives in `utils/LuaSandbox.hpp` (header-only, target `HsBaSlicerUtils`). It sits at the same layer as `LuaNewObject.hpp`, so `2D/`, `paths/`, `support/`, `meshmodel/` and this module all depend on it downwards and no reverse edge appears. Three levels decide what a script gets:
+
+- **Process policy** (`int flags` bitmap): `open` (0 by default) / `standard` (STD|FS|PACK) / `strict` (plus DB|DLL), settable only by the host
+- **Script origin** (`LuaTrust`): `Trusted` / `Untrusted`, classified at the place that **creates the `lua_State`**
+- **Effective policy** = process policy ∧ origin: `Trusted` is always exactly `luaL_openlibs`; only an untrusted script inside a restricted process is tightened
+
+| API | Purpose |
+| --- | --- |
+| `SetLuaPolicy(flags, preset_dirs)` | Set the bitmap; the `std::string_view` overload takes a `;` separated list and **replaces** the current one |
+| `AddLuaPresetDir(dir)` / `AddLuaDeniedDir(dir)` | Append one preset root / mark a directory as never trusted |
+| `GetLuaPolicyFlags()` / `GetLuaPresetDirs()` / `LuaPolicyName(flags)` | Read the state back, for capability bits and startup logs |
+| `ParseLuaPolicyName(name)` | `open`/`none`/`off`/`standard`/`strict`/decimal → bitmap, `-1` when unrecognised |
+| `IsLuaPresetScript(path)` | Whether the resolved path lies inside a preset root (`..` escapes, relative paths, `/` vs `\`, Windows drive case and symlinks all handled) |
+| `ClassifyLuaTrust(script_path, inline_text)` | The weaker source decides: non-empty inline text ⇒ `Untrusted`; a path-only run inside a preset root ⇒ `Trusted` |
+| `LuaPresetScope` | Thread-local RAII that vouches for Lua text an outer frame just read out of a preset file |
+| `EffectiveLuaFlags(trust)` / `LuaPolicyBlocked(bit, trust)` | What a registration site consults to skip a library |
+| `OpenStdLibs(L, trust)` | The `luaL_openlibs` replacement; also stamps trust/flags into the registry |
+| `GetLuaStateFlags(L)` / `GetLuaStateTrust(L)` | The policy a given state actually runs under |
+| `AddLuaFsScope(L, dir)` | Register one writable/readable directory for this run (repeatable) |
+| `IsLuaPathAllowed(L, path, for_write)` | The `FS`/`PACK` domain check, reads and writes share one boundary |
+
+### Wiring per layer
+
+`OpenStdLibs(L, ClassifyLuaTrust(<the script path the site already holds>, <inline text or empty>))` replaced 27 `luaL_openlibs` calls across 13 files: `meshmodel/FullTopoModel.cpp` (4), `paths/imagespath.cpp` (4), `paths/layerspath.cpp` (4), `2D/ImageToPolygons.cpp` (2), `2D/PolygonFill.cpp` (2), `paths/pointspath.cpp` (2), `paths/robotpath.cpp` (2), `LibHsBaSlicer/Floor/sla_floor.cpp` (2), plus one each in `LibHsBaSlicer/Extends/lua_pipeline.cpp`, `LibHsBaSlicer/Path/path_optimizer.cpp`, `paths/gcodepath.cpp`, `paths/weldrobotpath.cpp` and `support/LuaSupport.cpp`. Host code under `tests/` and `samples/` builds its own states and keeps `luaL_openlibs`.
+
+`SetupLuaPipelineEnvironment` in this module's `Extends/lua_pipeline.cpp` carries two more things: with the `DB` bit the SQLite/MySQL/PostgreSQL adapters and `ParamStore` are not registered, with the `DLL` bit the `DllLoader` is not registered (complementing the compile-time `HSBA_NO_DLL_LOADER`); `RunLuaPipeline` registers the parent directories of `output_path` and `model_path` as the file domain after creating the state. `readFile`/`writeFile` consult `IsLuaPathAllowed` on entry and raise a catchable Lua error naming `blocked by the Lua policy` instead of returning nil silently. The `AddFile`/`Save` of `Zipper`/`Bit7zZipper` are confined to the same domain in `fileoperator/LuaAdapter.cpp`.
+The packaging sites themselves — the `Save` overloads of `paths/imagespath.cpp` and `paths/layerspath.cpp` that take an inline script — register the directory of the archive they were asked to produce right after opening the libraries, otherwise a confined run could not write the very file it exists to write.
+
+### Where the state lives: the exported bridges
+
+`LuaSandbox.hpp` is header-only, so the static store inside its `inline` functions exists **once per binary image**, not once per process. With the default `BUILD_SHARED_LIBS=ON`, `utils` is statically linked into `LibHsBaSlicer.dll`, `DllHsBaSlicer.dll` and `HsBaSlicerRestApi.exe`, while every `lua_State` is created inside `LibHsBaSlicer.dll` — that image's store is therefore authoritative and the other copies are inert. This module accordingly exports a set of bridges (`Extends/lua_pipeline.hpp`, `HSBA_SLICER_LIB_API`):
+
+```cpp
+namespace HsBa::Slicer {
+HSBA_SLICER_LIB_API int SetLuaPipelinePolicy(const char* policy, const char* preset_dirs);
+HSBA_SLICER_LIB_API int GetLuaPipelinePolicyFlags();
+HSBA_SLICER_LIB_API const char* GetLuaPipelinePolicyName();
+HSBA_SLICER_LIB_API int GetLuaPipelinePresetDirCount();
+HSBA_SLICER_LIB_API void AddLuaPipelinePresetDir(const char* dir);
+HSBA_SLICER_LIB_API void AddLuaPipelineDeniedDir(const char* dir);
+}
+```
+
+The `DllHsBaSlicer` C ABI (`HsBaSetLuaPolicy()` and friends, see the [DllHsBaSlicer module](../DllHsBaSlicer/README.md#lua-policy-with-preset-script-exemption)) forwards here instead of writing into its own copy; with `BUILD_SHARED_LIBS=OFF` the bridges collapse into direct same-image calls and the semantics are unchanged. Per-state trust/flags/scope live in the Lua registry (`LUA_REG_TRUST`/`LUA_REG_FLAGS`/`LUA_REG_SCOPE`), which travels with the state and is safe across images. `tests/GuiApi/lua_policy_cabi_test.cpp` proves the constraint end to end: a `HsBaSetLuaPolicy("strict", …)` call in this process must be visible to a job run through `HsBaRunCustomPipeline()`.
+
+> The policy removes privilege, not availability: there is no resource quota (Lua cannot be interrupted safely) and this is not a sandbox. See [Lua policy in restapi/README.md](../restapi/README.md#lua-policy) for the full boundary.
 
 ## C++ Event Source Registration
 

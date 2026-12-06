@@ -20,6 +20,7 @@
 #include "base/error.hpp"
 #include "utils/AreaGraph.hpp"
 #include "utils/LuaNewObject.hpp"
+#include "utils/LuaSandbox.hpp"
 
 namespace HsBa::Slicer
 {
@@ -869,15 +870,17 @@ void PushRegionsToLua(lua_State* L, const std::vector<PolygonsD>& regions)
     }
 }
 
-// Create a Lua environment and register polygon-operation, fill, and path-optimization functions
-UniqueLua MakeOptimizeLuaState(const std::function<void(lua_State*)>& lua_reg)
+// Create a Lua environment and register polygon-operation, fill, and path-optimization functions.
+// The trust value comes from the caller, which is the only place that knows whether the script about to
+// run is a host script file or text handed over by a client.
+UniqueLua MakeOptimizeLuaState(const std::function<void(lua_State*)>& lua_reg, LuaTrust trust)
 {
     auto L = MakeUniqueLuaState();
     if (!L)
     {
         throw RuntimeError("Failed to create Lua state");
     }
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), trust);
     RegisterLuaPolygonOperations(L.get());
     RegisterLuaPolygonFillFunctions(L.get());
     RegisterLuaPathOptimizeFunctions(L.get());
@@ -942,21 +945,21 @@ void RegisterLuaPathOptimizeFunctions(lua_State* L)
 PolygonsD LuaOptimizeRegionPaths(const std::vector<PolygonsD>& regions, const std::string& scriptPath,
                                  const std::string& functionName, const std::function<void(lua_State*)>& lua_reg)
 {
-    auto L = MakeOptimizeLuaState(lua_reg);
+    auto L = MakeOptimizeLuaState(lua_reg, ClassifyLuaTrust(scriptPath));
     return LoadAndCallOptimize(L.get(), scriptPath.c_str(), true, regions, functionName);
 }
 
 PolygonsD LuaOptimizeRegionPathsString(const std::vector<PolygonsD>& regions, const std::string& script,
                                        const std::string& functionName, const std::function<void(lua_State*)>& lua_reg)
 {
-    auto L = MakeOptimizeLuaState(lua_reg);
+    auto L = MakeOptimizeLuaState(lua_reg, ClassifyLuaTrust({}, script));
     return LoadAndCallOptimize(L.get(), script.c_str(), false, regions, functionName);
 }
 
 PolygonsD LuaOptimizeRegionPolygons(const std::vector<PolygonsD>& regions, const std::string& scriptPath,
                                     const std::string& functionName, const std::function<void(lua_State*)>& lua_reg)
 {
-    auto L = MakeOptimizeLuaState(lua_reg);
+    auto L = MakeOptimizeLuaState(lua_reg, ClassifyLuaTrust(scriptPath));
     return LoadAndCallOptimize(L.get(), scriptPath.c_str(), true, regions, functionName);
 }
 
@@ -964,7 +967,7 @@ PolygonsD LuaOptimizeRegionPolygonsString(const std::vector<PolygonsD>& regions,
                                           const std::string& functionName,
                                           const std::function<void(lua_State*)>& lua_reg)
 {
-    auto L = MakeOptimizeLuaState(lua_reg);
+    auto L = MakeOptimizeLuaState(lua_reg, ClassifyLuaTrust({}, script));
     return LoadAndCallOptimize(L.get(), script.c_str(), false, regions, functionName);
 }
 
