@@ -10,6 +10,8 @@
 #include <system_error>
 #include <utility>
 
+#include "base/encoding_convert.hpp"
+
 namespace HsBa::Slicer::RestApi
 {
 namespace
@@ -46,7 +48,7 @@ UploadStore::UploadStore(UploadOptions options) : options_(std::move(options))
         return;
     }
     std::error_code ec;
-    const std::filesystem::path root = std::filesystem::u8path(options_.dir);
+    const std::filesystem::path root = utf8_to_path(options_.dir);
     std::filesystem::create_directories(root, ec);
     if (ec)
     {
@@ -94,7 +96,7 @@ std::string UploadStore::Adopt(const std::string& job_id, const std::string& ori
     Sweep();
 
     std::error_code ec;
-    const std::filesystem::path target = std::filesystem::u8path(path);
+    const std::filesystem::path target = utf8_to_path(path);
     if (!target.parent_path().empty())
     {
         std::filesystem::create_directories(target.parent_path(), ec);
@@ -311,7 +313,7 @@ void UploadStore::Sweep()
 void UploadStore::ReconcileDisk()
 {
     std::error_code ec;
-    const std::filesystem::path root = std::filesystem::u8path(options_.dir);
+    const std::filesystem::path root = utf8_to_path(options_.dir);
     std::vector<Entry> adopted;
     for (const auto& job_dir : std::filesystem::directory_iterator(root, ec))
     {
@@ -459,10 +461,10 @@ long long UploadStore::TotalBytesLocked() const
 void UploadStore::RemoveFiles(const std::vector<Entry>& entries)
 {
     std::error_code ec;
-    const std::filesystem::path root = std::filesystem::u8path(options_.dir);
+    const std::filesystem::path root = utf8_to_path(options_.dir);
     for (const Entry& entry : entries)
     {
-        const std::filesystem::path file = std::filesystem::u8path(entry.path);
+        const std::filesystem::path file = utf8_to_path(entry.path);
         std::filesystem::remove(file, ec);
         const std::filesystem::path parent = file.parent_path();
         // remove() only succeeds on an empty directory, so this collapses the

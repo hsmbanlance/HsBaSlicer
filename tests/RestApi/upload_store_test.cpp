@@ -17,6 +17,7 @@
 #define BOOST_TEST_MODULE RestApiUploadStoreTest
 #include <boost/test/included/unit_test.hpp>
 
+#include "base/encoding_convert.hpp"
 #include "pipelinetypes/pipeline_types.h"
 
 // server_config.cpp applies the same fallback, so both translation units agree on
@@ -74,7 +75,7 @@ void WriteFile(const std::filesystem::path& file, const std::string& content)
 
 bool Exists(const std::string& utf8_path)
 {
-    return std::filesystem::exists(std::filesystem::u8path(utf8_path));
+    return std::filesystem::exists(utf8_to_path(utf8_path));
 }
 
 /** @brief Pool options that match the plan defaults but keep the sweep thread idle. */
@@ -95,7 +96,7 @@ std::string AdoptFile(UploadStore& store, const TempDir& dir, const std::string&
 {
     const std::string safe = SanitizeUploadName(name);
     const std::string path = RenderUploadPath(dir.str(), job_id, safe);
-    WriteFile(std::filesystem::u8path(path), payload);
+    WriteFile(utf8_to_path(path), payload);
     return store.Adopt(job_id, name, safe, path, static_cast<long long>(payload.size()));
 }
 }  // namespace
@@ -128,7 +129,7 @@ BOOST_AUTO_TEST_CASE(sanitize_truncates_and_drops_unicode)
 BOOST_AUTO_TEST_CASE(render_path_joins_root_job_and_name)
 {
     const std::string joined = RenderUploadPath("uploads", "job-7", "cube.stl");
-    const std::filesystem::path path = std::filesystem::u8path(joined);
+    const std::filesystem::path path = utf8_to_path(joined);
     BOOST_CHECK_EQUAL(path.filename().string(), "cube.stl");
     BOOST_CHECK_EQUAL(path.parent_path().filename().string(), "job-7");
     BOOST_CHECK_EQUAL(path.parent_path().parent_path().filename().string(), "uploads");
@@ -166,14 +167,16 @@ BOOST_AUTO_TEST_CASE(bind_uploaded_model_rejects_kind_without_model_path)
 BOOST_AUTO_TEST_CASE(bind_uploaded_model_sets_post_processing_path)
 {
     const std::vector<std::pair<HsBaPipelineKind, const char*>> cases = {
-        {HSBA_PIPELINE_MACHINE, "machine"}, {HSBA_PIPELINE_COATING, "coating"},
+        {HSBA_PIPELINE_MACHINE, "machine"},
+        {HSBA_PIPELINE_COATING, "coating"},
     };
     for (const auto& [kind, name] : cases)
     {
         void* cfg = CreateDefaultConfig(kind);
         BOOST_REQUIRE_MESSAGE(cfg != nullptr, name);
         StringArena arena;
-        BOOST_CHECK_MESSAGE(BindUploadedModel(ConfigTypeInfo(kind), cfg, "/srv/uploads/job-3/part.stl", "part.stl", arena), name);
+        BOOST_CHECK_MESSAGE(
+            BindUploadedModel(ConfigTypeInfo(kind), cfg, "/srv/uploads/job-3/part.stl", "part.stl", arena), name);
 
         const char* bound = kind == HSBA_PIPELINE_MACHINE
                                 ? static_cast<const HsBaMachinePipelineConfig_t*>(cfg)->model_path
@@ -205,8 +208,8 @@ BOOST_AUTO_TEST_CASE(bind_uploaded_color_source_only_coating_accepts)
     void* cfg = CreateDefaultConfig(HSBA_PIPELINE_COATING);
     BOOST_REQUIRE(cfg != nullptr);
     StringArena arena;
-    BOOST_CHECK(BindUploadedColorSource(ConfigTypeInfo(HSBA_PIPELINE_COATING), cfg, "/srv/uploads/job-1/box.obj",
-                                        arena));
+    BOOST_CHECK(
+        BindUploadedColorSource(ConfigTypeInfo(HSBA_PIPELINE_COATING), cfg, "/srv/uploads/job-1/box.obj", arena));
 
     const auto* coating = static_cast<const HsBaCoatingPipelineConfig_t*>(cfg);
     BOOST_REQUIRE(coating->color_source_path != nullptr);
@@ -399,7 +402,7 @@ BOOST_AUTO_TEST_CASE(one_job_pins_every_file_it_owns)
     const std::string model_path = info.path;
     BOOST_REQUIRE(store.Get(colour, info));
     const std::string colour_path = info.path;
-    BOOST_CHECK(std::filesystem::u8path(model_path).parent_path() == std::filesystem::u8path(colour_path).parent_path());
+    BOOST_CHECK(utf8_to_path(model_path).parent_path() == utf8_to_path(colour_path).parent_path());
 
     store.MarkInUse("job-1");
     BOOST_REQUIRE(store.Get(model, info));
@@ -426,7 +429,7 @@ BOOST_AUTO_TEST_CASE(one_job_pins_every_file_it_owns)
     BOOST_CHECK(store.Remove(model) == UploadRemoveResult::Removed);
     BOOST_CHECK(store.Remove(colour) == UploadRemoveResult::Removed);
     // The shared per-job directory collapses only once both files are gone.
-    BOOST_CHECK(!std::filesystem::exists(std::filesystem::u8path(model_path).parent_path()));
+    BOOST_CHECK(!std::filesystem::exists(utf8_to_path(model_path).parent_path()));
 }
 
 BOOST_AUTO_TEST_CASE(remove_deletes_the_file)
@@ -442,7 +445,7 @@ BOOST_AUTO_TEST_CASE(remove_deletes_the_file)
 
     BOOST_CHECK(store.Remove(id) == UploadRemoveResult::Removed);
     BOOST_CHECK(!Exists(path));
-    BOOST_CHECK(!std::filesystem::exists(std::filesystem::u8path(path).parent_path()));  // per-job dir collapsed
+    BOOST_CHECK(!std::filesystem::exists(utf8_to_path(path).parent_path()));  // per-job dir collapsed
     BOOST_CHECK(!store.Get(id, info));
     BOOST_CHECK(store.Remove(id) == UploadRemoveResult::NotFound);
 }

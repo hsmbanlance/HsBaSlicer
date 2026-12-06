@@ -9,6 +9,8 @@
 #include <filesystem>
 #include <string>
 
+#include "base/encoding_convert.hpp"
+
 namespace HsBa::Slicer::RestApi
 {
 namespace
@@ -61,9 +63,9 @@ std::string SanitizeUploadName(const std::string& client_name)
 
 std::string RenderUploadPath(const std::string& upload_dir, const std::string& job_id, const std::string& safe_name)
 {
-    std::filesystem::path path = std::filesystem::u8path(upload_dir);
-    path /= std::filesystem::u8path(job_id);
-    path /= std::filesystem::u8path(safe_name);
+    std::filesystem::path path = utf8_to_path(upload_dir);
+    path /= utf8_to_path(job_id);
+    path /= utf8_to_path(safe_name);
     // path::u8string() yields std::u8string under C++20; the REST layer keeps plain
     // std::string throughout, so convert explicitly instead of relying on the locale.
     const std::u8string utf8 = path.u8string();

@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <string>
 
+#include "base/encoding_convert.hpp"
 #include "restapi.hpp"
 #include "server_config.hpp"
 
@@ -92,7 +93,7 @@ int main(int argc, char** argv)
     }
     catch (const std::exception& e)
     {
-        std::fprintf(stderr, "Failed to parse %s: %s\n", std::filesystem::u8path(config_path).string().c_str(),
+        std::fprintf(stderr, "Failed to parse %s: %s\n", HsBa::Slicer::utf8_to_path(config_path).string().c_str(),
                      e.what());
         return 1;
     }

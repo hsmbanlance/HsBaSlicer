@@ -28,6 +28,8 @@
 #include "DllHsBaSlicer/model_preprocess.h"
 #include "DllHsBaSlicer/param_store_pipeline.h"
 #include "DllHsBaSlicer/version_info.h"
+#include "base/encoding_convert.hpp"
+
 
 #include "auth_gate.hpp"
 #include "config_bridge.hpp"
@@ -258,7 +260,7 @@ bool ReadFileBytes(const std::string& path, std::string& out)
 // Persist a multipart part verbatim; the parent directory must already exist.
 bool WriteWholeFile(const std::string& path, const std::string& content)
 {
-    std::ofstream out(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
+    std::ofstream out(utf8_to_path(path), std::ios::binary | std::ios::trunc);
     if (!out)
     {
         return false;
@@ -444,10 +446,10 @@ void SubmitMultipartJob(const Request& req, Response& res, Ctx& ctx, HsBaPipelin
     const std::string path = RenderUploadPath(ctx.cfg.upload_dir, job_id, safe_name);
 
     std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::u8path(path).parent_path(), ec);
+    std::filesystem::create_directories(utf8_to_path(path).parent_path(), ec);
     if (ec || !WriteWholeFile(path, model_part->content))
     {
-        const std::filesystem::path stored = std::filesystem::u8path(path);
+        const std::filesystem::path stored = utf8_to_path(path);
         std::filesystem::remove(stored, ec);
         std::filesystem::remove(stored.parent_path(), ec);
         // Report only the file name: the directory the server stores uploads into is none of the
@@ -462,7 +464,7 @@ void SubmitMultipartJob(const Request& req, Response& res, Ctx& ctx, HsBaPipelin
     {
         // Nothing was registered, so clean up the file (and the now-empty per-job
         // directory) ourselves; remove() only succeeds on an empty directory.
-        const std::filesystem::path stored = std::filesystem::u8path(path);
+        const std::filesystem::path stored = utf8_to_path(path);
         std::filesystem::remove(stored, ec);
         std::filesystem::remove(stored.parent_path(), ec);
         ReplyError(res, 503, "upload pool full", "raise [upload] max_files or delete old uploads", outfmt);
@@ -492,7 +494,7 @@ void SubmitMultipartJob(const Request& req, Response& res, Ctx& ctx, HsBaPipelin
         {
             // Dropping the model entry takes the now-empty per-job directory with it, so a half
             // accepted submission leaves nothing behind.
-            std::filesystem::remove(std::filesystem::u8path(color_path), ec);
+            std::filesystem::remove(utf8_to_path(color_path), ec);
             ctx.uploads.Remove(upload_id);
             ReplyError(res, wrote ? 503 : 500, "could not store colour file", BaseFileName(color_path), outfmt);
             return;
@@ -1214,7 +1216,7 @@ std::unique_ptr<httplib::Server> MakeHttpServer(const ServerConfig& cfg, std::st
 #ifdef CPPHTTPLIB_OPENSSL_SUPPORT
     for (const std::string& file : {cfg.tls_cert, cfg.tls_key})
     {
-        if (!std::filesystem::exists(std::filesystem::u8path(file)))
+        if (!std::filesystem::exists(utf8_to_path(file)))
         {
             problem = "tls: certificate/key file not found: " + file;
             return nullptr;
@@ -1352,8 +1354,9 @@ int RunServer(const ServerConfig& cfg)
     const std::string lua_policy = EffectiveLuaPolicy(cfg);
     if (HsBaSetLuaPolicy(lua_policy.c_str(), cfg.lua_preset_dirs.c_str()) != 0)
     {
-        std::fprintf(stderr, "HsBaSlicerRestServer: configuration error: unknown [lua] policy '%s' "
-                             "(expected open, standard or strict)\n",
+        std::fprintf(stderr,
+                     "HsBaSlicerRestServer: configuration error: unknown [lua] policy '%s' "
+                     "(expected open, standard or strict)\n",
                      lua_policy.c_str());
         return 2;
     }

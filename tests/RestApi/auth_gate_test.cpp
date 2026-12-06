@@ -12,6 +12,8 @@
 
 #include "../../restapi/auth_gate.hpp"
 #include "../../restapi/server_config.hpp"
+#include "base/encoding_convert.hpp"
+
 
 using namespace HsBa::Slicer::RestApi;
 
@@ -41,7 +43,7 @@ std::string WriteTempIni(const std::string& tag, const std::string& content)
 /** @brief Remove a throwaway ini file created by WriteTempIni. */
 void RemoveTempIni(const std::string& path)
 {
-    std::filesystem::remove(std::filesystem::u8path(path));
+    std::filesystem::remove(HsBa::Slicer::utf8_to_path(path));
 }
 }  // namespace
 

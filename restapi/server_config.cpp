@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <string>
 
+#include "base/encoding_convert.hpp"
 #include "base/string_helper.hpp"
 #include "fileoperator/rw_ptree.hpp"
 
@@ -61,7 +62,7 @@ ServerConfig LoadServerConfig(const std::string& path)
 
     // Missing file is not an error: the built-in defaults are used instead, so a
     // freshly built server can start without an explicit restapi.ini.
-    if (!std::filesystem::exists(std::filesystem::u8path(path)))
+    if (!std::filesystem::exists(utf8_to_path(path)))
     {
         return cfg;
     }
@@ -105,8 +106,7 @@ ServerConfig LoadServerConfig(const std::string& path)
     cfg.upload_max_file_mb = pt.get<int>("upload.max_file_mb", cfg.upload_max_file_mb);
     cfg.upload_max_request_mb = pt.get<int>("upload.max_request_mb", cfg.upload_max_request_mb);
     cfg.upload_max_total_mb = pt.get<long long>("upload.max_total_mb", cfg.upload_max_total_mb);
-    cfg.upload_sweep_interval_seconds =
-        pt.get<int>("upload.sweep_interval_seconds", cfg.upload_sweep_interval_seconds);
+    cfg.upload_sweep_interval_seconds = pt.get<int>("upload.sweep_interval_seconds", cfg.upload_sweep_interval_seconds);
 
     // [lua] confinement of request-supplied scripts. Both stay empty when unconfigured so the environment
     // fallbacks can still apply; the default policy is applied later (EffectiveLuaPolicy).
