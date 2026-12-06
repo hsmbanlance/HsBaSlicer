@@ -48,9 +48,10 @@ layer that stops compiling also breaks the test build.
 The server reads `restapi.ini` from its working directory (same convention as
 `logcfg.ini`); a copy is placed next to the executable at build time. Override
 the path with `--config <file>`. Command-line options override the ini values, and
-`HSBA_REST_AUTH_TOKEN` / `HSBA_REST_TLS_CERT` / `HSBA_REST_TLS_KEY` fill a value
-only when the ini left it empty (so an image can ship a token-free ini). A missing
-file is not an error — the built-in defaults apply.
+`HSBA_REST_AUTH_TOKEN` / `HSBA_REST_TLS_CERT` / `HSBA_REST_TLS_KEY` /
+`HSBA_LUA_POLICY` / `HSBA_LUA_PRESET_DIRS` fill a value only when the ini left it
+empty (so an image can ship a token-free ini). A missing file is not an error — the
+built-in defaults apply.
 
 | Section | Key | Default | Meaning |
 |---|---|---|---|
@@ -74,6 +75,8 @@ file is not an error — the built-in defaults apply.
 | `[upload]` | `max_request_mb` | `260` | Whole-body cap including multipart boundaries; raised to `max_file_mb + 4` when lower. |
 | `[upload]` | `max_total_mb` | `0` | Directory-wide size cap in MB; `0` = unlimited. |
 | `[upload]` | `sweep_interval_seconds` | `60` | Background reclaim period, clamped to `[5, 3600]`. |
+| `[lua]` | `policy` | `standard` | Confinement of caller-supplied Lua: `open` / `standard` / `strict`; empty lets `HSBA_LUA_POLICY` apply, see [Lua policy](#lua-policy). |
+| `[lua]` | `preset_dirs` | *(empty)* | `;` separated host directories whose Lua scripts keep full access; empty exempts nothing. |
 
 ## Format negotiation
 
@@ -90,7 +93,7 @@ are bridged through `param_reflect` reflection field-by-field (`config_bridge`).
 
 | Method | Path | Purpose | Underlying call |
 |---|---|---|---|
-| `GET` | `/api/health` | Liveness probe (status, uptime, `text_csg` capability bit). | in-process |
+| `GET` | `/api/health` | Liveness probe (status, uptime, `text_csg`, `lua_policy`, `lua_preset_dirs` capability bits). | in-process |
 | `GET` | `/api/version` | Library version. | `HsBaGetVersionJson/Xml` |
 | `GET` | `/api/pipelines` | Supported pipeline kinds. | dispatch table |
 | `GET` | `/api/pipelines/{kind}/default-config` | Default config for a kind. | `HsBaCreateDefault*Config` |
@@ -495,6 +498,111 @@ queue full, `503` ParamStore not configured / model upload disabled / upload poo
 `DELETE /api/jobs/{id}` and `DELETE /api/uploads/{id}` return `204` on success; `POST
 /api/jobs/{id}/cancel` returns `202` (the run is still unwinding, not already stopped).
 
+## Lua policy
+
+The `custom` endpoint accepts Lua from the caller: `pipeline_lua_source` is script text, and
+`pipeline_lua_script` is a path the server reads. Before this policy both ran in a full
+`luaL_openlibs` interpreter, where one `os.execute` is a shell at the privilege of the server
+process. The decision is now a conjunction of two independent levels — **process policy ∧ script
+origin** — so it is not "REST bans everything": scripts the host installed itself keep full access,
+and only a source that cannot be trusted is confined.
+
+| Level | Aliases | What an untrusted script loses |
+|---|---|---|
+| `open` | `none` / `off` | Nothing; byte for byte the older behaviour. Choose it only when every submitted script is yours. |
+| `standard` (default) | `default` | The `os` / `io` / `debug` / `package` libraries, so `require` and `loadlib` go with `package`, and `load` / `loadfile` / `dofile` / `loadstring` — which belong to `base` — are explicitly nilled as well; `HsBa.readFile` / `writeFile` and Zipper/Bit7zZipper `AddFile` / `Save` are confined to the job's directories. |
+| `strict` | | `standard` plus: the SQLite/MySQL/PostgreSQL adapters and `ParamStore` are not registered, and neither is the runtime DLL loader. |
+
+`debug` and `package` are removed *with* `os` and `io` on purpose: keep `package` and
+`require("io")` pulls the library back out of `_LOADED`, keep `debug` and `debug.getregistry()`
+rewrites the state's own confinement. The business operators of the `HsBa` table
+(slice/fill/support/export) are untouched — they are the feature.
+
+### Configuration
+
+The `[lua]` section of `restapi.ini`, or the `HSBA_LUA_POLICY` / `HSBA_LUA_PRESET_DIRS` environment
+variables (which apply only where the ini left the value empty, the same rule as
+`HSBA_REST_AUTH_TOKEN`):
+
+```ini
+[lua]
+policy = standard
+preset_dirs = C:\HsBa\pipelines;/srv/hsba/pipelines
+```
+
+The server calls `HsBaSetLuaPolicy()` once after `initialize()` and before it starts listening (a C
+ABI, see `DllHsBaSlicer/lua_policy.h`); an unrecognised name is a startup error (exit code 2) rather
+than a silent fall back to `open`. No field of a request body can influence the policy, and
+`ServerConfig` is not a channel for it either — being caller controlled is exactly the problem.
+
+### Preset script exemption
+
+Scripts under a directory in `preset_dirs` (`;` separated; a Windows drive prefix is not split) get
+the full environment even while the process is confined:
+
+- The verdict is taken on the *resolved* path (`canonical`, falling back to `weakly_canonical`), so
+  `..` escapes, relative paths, `/` versus `\` and drive-letter case cannot present a file outside a
+  directory as inside it, and the prefix comparison demands a real directory boundary
+  (`/LuaScriptsEvil` is not a child of `/LuaScripts`).
+- **Inline text is never trusted**, and it shares one interpreter with the script path of the same
+  run, so the weaker source decides: a `custom` job carrying `pipeline_lua_source` has its
+  `pipeline_lua_script` confined as well.
+- **`[upload] dir` is never a preset root**: the server marks it never-trusted at startup, otherwise a
+  client could upload a `.lua` file and then name its absolute path as a host preset script.
+- A `pipeline_lua_script` outside a preset root is not rejected — the job runs, it just runs confined,
+  which keeps the endpoint usable.
+- A confined run may read a preset directory and may not write it: a script must not be able to
+  replace an asset the host loads next time.
+- Precondition: the deployment must keep those directories unwritable to anyone with less privilege
+  than the server. The exemption means "this machine's own trusted assets".
+
+### File and archive domain
+
+While the `FS` / `PACK` bits are set, `HsBa.readFile` / `HsBa.writeFile` and the `Zipper` /
+`Bit7zZipper` `AddFile` / `Save` calls stay inside the directories the host registered for this run
+(`output_path`, the parent of `model_path` — that is, the job's own per-job upload subdirectory and its
+output directory). With nothing registered the process working directory is the confinement, so a run
+cannot widen itself by simply never registering. Reads and writes share one domain: an archive entry
+staged out of a host file is a read and the archive written out is a write, so a run holding either bit
+gets the same boundary on both halves. An escape raises a catchable Lua error that names
+`blocked by the Lua policy` instead of silently returning nil; the job fails with that reason and
+publishes no `output_path`.
+
+### Capability bits
+
+`GET /api/health` answers `"lua_policy": "open"|"standard"|"strict"|"custom"` and
+`"lua_preset_dirs": <count>`, so a client can hide the entry point instead of filing a job that is
+bound to fail. `custom` means somebody assembled a flag combination that is not one of the three
+presets. Both answers come from the image that creates the `lua_State` objects (the C ABI forwards
+into `LibHsBaSlicer`), which is also where the policy store lives.
+
+### What this is not
+
+- **No resource quota**: Lua cannot be interrupted safely, so `while true do end` still occupies a
+  worker. What is taken away is privilege, not availability; the latter stays with
+  `max_concurrent_jobs` / `max_jobs` / process and container isolation.
+- Pure Lua value operations (`string.dump` and friends), and the model and output content a confined
+  run can still legitimately read, are outside this scope.
+- A single machine DLL / CLI / module consumer that never calls the new ABI keeps what it has: the
+  default is `open`, no rebuild and no configuration change is needed.
+
+### Coverage
+
+- `tests/RestApi/lua_policy_test.cpp`: the `[lua]` section parsing and defaults, the environment override
+  precedence, preset-root prefix classification (`..` escapes, absolute against relative, drive letters and
+  separators, files that do not exist) and the exclusion of `[upload] dir`.
+- `tests/LuaSandbox/lua_sandbox_test.cpp`: in a confined process an `Untrusted` source cannot see
+  `os`/`io`/`debug`/`package`, a `Trusted` one (preset path) can see all four, and both can under `open`.
+- `tests/GuiApi/lua_policy_cabi_test.cpp`: the end-to-end proof through the C ABI — after this process calls
+  `HsBaSetLuaPolicy()`, the state created by `HsBaRunCustomPipeline()` sees that policy (a second copy of the
+  statically linked store would fail here).
+- `gui_custom_pipeline_test_confined`: the same test binary as a second ctest entry under
+  `HSBA_TEST_LUA_POLICY=strict` (the pattern of the `_single_thread` parity entries), showing that
+  confinement changes nothing for a script that touches no files.
+- `webui/test/e2e.test.js`: the `/api/health` capability bits, plus inline tightening, preset exemption,
+  preset-plus-inline taking the weaker source, the upload pool never being a preset root, and an
+  out-of-domain `writeFile` failing the job with a readable reason instead of publishing `output_path`.
+
 ## Text CSG is compiled out
 
 A custom pipeline can describe its geometry as text instead of pointing at a model file:
@@ -513,11 +621,12 @@ compiled in at all:
 - `HsBaTextCsgAvailable()` returns `0` and `HsBaBuildCsgModel()` refuses with a reason, so a host
   over the C ABI sees the same answer as the HTTP layer.
 
-Nothing else changes: model files, the other pipelines, and every other part of a Lua script still
-work. Note what is *not* implied — `pipeline_lua_source` is still an unrestricted Lua interpreter
-with `luaL_openlibs` (so `os.execute` is available), and `pipeline_lua_script` is still a path the
-server reads. Turning text CSG off removes the Tcl evaluation surface, it does not make the custom
-endpoint safe against a script of its own choosing.
+Nothing else changes: model files, the other pipelines and every other part of a Lua script still
+work. Text CSG and the [Lua policy](#lua-policy) are the two halves of one threat model, each
+covering its own surface: this switch removes the Tcl evaluation surface, that one takes `os`, `io`,
+`require` and the file API away from Lua a caller supplied. Both belong on before the `custom`
+endpoint stops being "a shell on the server for whoever writes the script" — with only CSG off,
+`pipeline_lua_source` can still `os.execute`, and with only the policy on, DRAW is still a full Tcl.
 
 To restore the feature in a deployment build, configure with `-DHSBA_ENABLE_TEXT_CSG=ON` (and keep
 the `text-csg` vcpkg manifest feature installed, which provides `opencascade[tcl]`). The

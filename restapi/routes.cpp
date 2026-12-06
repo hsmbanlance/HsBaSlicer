@@ -9,6 +9,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -23,6 +24,7 @@
 
 #include "DllHsBaSlicer/geometry_export.h"
 #include "DllHsBaSlicer/initialize.h"
+#include "DllHsBaSlicer/lua_policy.h"
 #include "DllHsBaSlicer/model_preprocess.h"
 #include "DllHsBaSlicer/param_store_pipeline.h"
 #include "DllHsBaSlicer/version_info.h"
@@ -57,6 +59,14 @@ struct HealthView
     /// script cannot work here. Callers read this to skip that feature instead of filing a failing
     /// job.
     bool text_csg = false;
+
+    /// @brief Confinement applied to Lua that a caller supplied: "open", "standard", "strict" or "custom".
+    ///
+    /// Set once at startup from [lua] policy / HSBA_LUA_POLICY; no endpoint can change it. Host preset
+    /// scripts (the directories in [lua] preset_dirs) keep full libraries whatever this says.
+    std::string lua_policy;
+    /// @brief How many preset directories are registered; 0 means every reachable script is confined.
+    int lua_preset_dirs = 0;
 };
 
 /** @brief Serializable pipeline-kind list item. */
@@ -335,8 +345,16 @@ void HandleHealth(const Request& req, Response& res, const Ctx& ctx)
     const DataFormat fmt = TargetFormat(req, ctx.cfg);
     const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - ctx.start);
     // No allocation and no interpreter touched, so it is safe to answer this on every poll.
-    ReplyValue(res, 200,
-               HealthView{"ok", static_cast<long long>(uptime.count()), HsBaTextCsgAvailable() == 1}, fmt, "Health");
+    HealthView view;
+    view.status = "ok";
+    view.uptime_seconds = static_cast<long long>(uptime.count());
+    view.text_csg = HsBaTextCsgAvailable() == 1;
+    // Both answers come from the image that creates the Lua states (the ABI forwards into LibHsBaSlicer);
+    // this executable holds its own copy of the header-only policy store that no pipeline ever consults.
+    const char* const policy = HsBaGetLuaPolicyName();
+    view.lua_policy = policy ? policy : "open";
+    view.lua_preset_dirs = HsBaGetLuaPresetDirCount();
+    ReplyValue(res, 200, view, fmt, "Health");
 }
 
 void HandleVersion(const Request& req, Response& res, const Ctx& ctx)
@@ -1326,6 +1344,44 @@ int RunServer(const ServerConfig& cfg)
     }
 
     initialize();
+
+    // Install the Lua confinement once, before any job can run, from values no request can reach. The DLL
+    // owns the state (every lua_State is created inside its image), so this goes through the C ABI rather
+    // than the header-only helpers. An unparseable policy is a startup error instead of a silent fall back
+    // to "open": a server that believes it is confined must not start unconfining itself.
+    const std::string lua_policy = EffectiveLuaPolicy(cfg);
+    if (HsBaSetLuaPolicy(lua_policy.c_str(), cfg.lua_preset_dirs.c_str()) != 0)
+    {
+        std::fprintf(stderr, "HsBaSlicerRestServer: configuration error: unknown [lua] policy '%s' "
+                             "(expected open, standard or strict)\n",
+                     lua_policy.c_str());
+        return 2;
+    }
+    // The upload pool holds bytes a caller wrote. Marking it never-trusted is what stops a client from
+    // uploading a .lua file and then naming its absolute path as a host preset script.
+    if (cfg.upload_enabled && !cfg.upload_dir.empty())
+    {
+        HsBaAddLuaDeniedDir(cfg.upload_dir.c_str());
+    }
+    if (strcmp(HsBaGetLuaPolicyName(), "open") != 0 && HsBaGetLuaPresetDirCount() == 0)
+    {
+        std::fprintf(stderr,
+                     "lua policy: '%s', no preset directories - every script a caller can name is confined; "
+                     "set [lua] preset_dirs to exempt the host's own scripts\n",
+                     lua_policy.c_str());
+    }
+    else
+    {
+        std::fprintf(stderr, "lua policy: %s, %d preset director%s\n", HsBaGetLuaPolicyName(),
+                     HsBaGetLuaPresetDirCount(), HsBaGetLuaPresetDirCount() == 1 ? "y" : "ies");
+    }
+    if (strcmp(HsBaGetLuaPolicyName(), "open") == 0 && !IsLoopbackHost(cfg.host))
+    {
+        std::fprintf(stderr,
+                     "warning: lua policy 'open' on the non-loopback bind '%s' gives any caller a full "
+                     "interpreter (os.execute included); set [lua] policy to standard or strict\n",
+                     cfg.host.c_str());
+    }
 
     // Both halves of the point: a posted CSG script is refused rather than evaluated, and the
     // refusal is visible before anyone has to discover it through a failed job.

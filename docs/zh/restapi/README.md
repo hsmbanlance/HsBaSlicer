@@ -38,8 +38,9 @@ cmake --build --preset <现有preset>
 
 服务从工作目录读取 `restapi.ini`（与 `logcfg.ini` 约定一致）；构建时会在可执行文件
 旁放置一份副本。可用 `--config <file>` 覆盖路径；命令行选项优先级高于 ini，而
-`HSBA_REST_AUTH_TOKEN` / `HSBA_REST_TLS_CERT` / `HSBA_REST_TLS_KEY` 环境变量仅在
-ini 未给出对应值时生效（镜像因此可以不含 token）。文件缺失不算错误——采用内置默认值。
+`HSBA_REST_AUTH_TOKEN` / `HSBA_REST_TLS_CERT` / `HSBA_REST_TLS_KEY` /
+`HSBA_LUA_POLICY` / `HSBA_LUA_PRESET_DIRS` 环境变量仅在 ini 未给出对应值时生效
+（镜像因此可以不含 token）。文件缺失不算错误——采用内置默认值。
 
 | 段 | 键 | 默认 | 含义 |
 |---|---|---|---|
@@ -63,6 +64,8 @@ ini 未给出对应值时生效（镜像因此可以不含 token）。文件缺�
 | `[upload]` | `max_request_mb` | `260` | 整个请求体上限（含 multipart 边界），自动抬到 `max_file_mb + 4`。 |
 | `[upload]` | `max_total_mb` | `0` | 目录总容量上限（MB），`0` = 不限。 |
 | `[upload]` | `sweep_interval_seconds` | `60` | 后台回收线程周期，夹到 `[5, 3600]`。 |
+| `[lua]` | `policy` | `standard` | 对调用方提供的 Lua 的受限档：`open`/`standard`/`strict`；留空让 `HSBA_LUA_POLICY` 生效，见[Lua 受限策略](#lua-受限策略)。 |
+| `[lua]` | `preset_dirs` | 空 | `;` 分隔的宿主预设脚本目录，其中的脚本保持全功能；空 = 不豁免任何脚本。 |
 
 ## 格式协商
 
@@ -77,7 +80,7 @@ ini 未给出对应值时生效（镜像因此可以不含 token）。文件缺�
 
 | 方法 | 路径 | 用途 | 底层调用 |
 |---|---|---|---|
-| `GET` | `/api/health` | 存活探针（状态、运行时长、`text_csg` 能力位）。 | 进程内 |
+| `GET` | `/api/health` | 存活探针（状态、运行时长、`text_csg`、`lua_policy`、`lua_preset_dirs` 能力位）。 | 进程内 |
 | `GET` | `/api/version` | 库版本。 | `HsBaGetVersionJson/Xml` |
 | `GET` | `/api/pipelines` | 支持的 pipeline 种类。 | 分发表 |
 | `GET` | `/api/pipelines/{kind}/default-config` | 某 kind 的默认配置。 | `HsBaCreateDefault*Config` |
@@ -426,6 +429,87 @@ node server.js --rest-url http://127.0.0.1:8080 --token "$HSBA_REST_AUTH_TOKEN"
 或未启用模型上传 / 上传池已满。`DELETE /api/jobs/{id}` 与 `DELETE /api/uploads/{id}` 成功
 返回 `204`；`POST /api/jobs/{id}/cancel` 成功返回 `202`（取消尚在展开中，不是已完成）。
 
+## Lua 受限策略
+
+`custom` 端点接受调用方给的 Lua：`pipeline_lua_source` 是脚本文本，`pipeline_lua_script` 是服务端会去读的
+路径。在策略出现之前两者都跑在 `luaL_openlibs` 全开的环境里，一段 `os.execute` 就是服务进程权限下的一次
+shell。现在的判定是两级相与——**进程策略 ∧ 脚本来源**——所以它不是「REST 一律全禁」：宿主自己装的预设
+脚本保持全功能，不可信来源才被收紧。
+
+| 档 | 别名 | 对不可信脚本移除的内容 |
+|---|---|---|
+| `open` | `none` / `off` | 什么都不移除，与旧版逐字节相同；只有当所有提交脚本都出自你手时才选它 |
+| `standard`（默认） | `default` | 标准库 `os`/`io`/`debug`/`package`（`require`/`loadlib` 随 `package` 消失，`load`/`loadfile`/`dofile`/`loadstring` 属于 `base`，一并显式置空）；`HsBa.readFile`/`writeFile` 与 Zipper/Bit7zZipper 的 `AddFile`/`Save` 限定在作业目录 |
+| `strict` | | `standard` 之上再不注册 SQLite/MySQL/PostgreSQL 适配器与 `ParamStore`，不注册运行时 DLL 加载器 |
+
+`debug` 与 `package` 必须和 `os`/`io` 一起去掉：留 `package` 就能从 `_LOADED` 里 `require("io")` 装回来，
+留 `debug` 就能 `debug.getregistry()` 改写自身的封印。`HsBa` 表的业务算子（slice/fill/support/export）
+不受影响——它们是功能本身。
+
+### 配置
+
+`restapi.ini` 的 `[lua]` 段，或 `HSBA_LUA_POLICY` / `HSBA_LUA_PRESET_DIRS` 环境变量（仅在 ini 留空时生效，
+规则与 `HSBA_REST_AUTH_TOKEN` 相同）：
+
+```ini
+[lua]
+policy = standard
+preset_dirs = C:\HsBa\pipelines;/srv/hsba/pipelines
+```
+
+服务在 `initialize()` 之后、开始监听之前调用一次 `HsBaSetLuaPolicy()`（C ABI，见
+`DllHsBaSlicer/lua_policy.h`）；无法识别的档名是启动错误（退出码 2），不会静默退回 `open`。请求体里
+没有任何字段能影响策略，`ServerConfig` 也不是策略通道——那正是调用方能控制的东西。
+
+### 预设脚本豁免
+
+`preset_dirs`（`;` 分隔；Windows 盘符前缀不会被切错）里的脚本即使进程受限也拿到全开环境：
+
+- 判定用解析后的路径（`canonical`，失败退 `weakly_canonical`），因此 `..` 逃逸、相对路径、`/` 与 `\`、
+  Windows 盘符大小写都不能把一个目录外的文件说成在内；前缀比较要求真正的目录边界（`/LuaScriptsEvil`
+  不是 `/LuaScripts` 的子项）。
+- **内联文本永远不可信**，且与同一次运行的脚本路径共享一个 state，取较弱者：`custom` 作业只要带了
+  `pipeline_lua_source`，它的 `pipeline_lua_script` 也按不可信执行。
+- **`[upload] dir` 永不作为预设根**：服务启动时把它显式标成 never-trusted 目录，否则客户端可以先上传一个
+  `.lua`，再用它的绝对路径伪装预设脚本。
+- 指向预设根之外的 `pipeline_lua_script` 不被拒绝——作业照跑，只是按不可信执行，端点保持可用。
+- 受限运行可以读预设目录，不可以写：脚本不能替换宿主下次要加载的资产。
+- 前置条件：预设目录的内容不得可被低权限方写入。豁免的含义就是「这台机器上的可信资产」。
+
+### 文件与归档域
+
+置 `FS`/`PACK` 位时，`HsBa.readFile`/`HsBa.writeFile` 与 `Zipper`/`Bit7zZipper` 的 `AddFile`/`Save` 只允许落在
+宿主为这次运行登记的目录之内（`output_path`、`model_path` 的父目录，也就是作业自己的 per-job 上传子目录
+与输出目录）；一个都没登记时退回进程工作目录，于是「从不登记」并不能把自己放宽。读写同域：归档条目
+读进来是一次读，归档写出去是一次写，用同一套边界。越界报可捕获的 Lua 错误，文案点名
+`blocked by the Lua policy`，而不是静默返回 nil；作业以该原因失败，不发布 `output_path`。
+
+### 能力位
+
+`GET /api/health` 回答 `"lua_policy": "open"|"standard"|"strict"|"custom"` 与 `"lua_preset_dirs": <数量>`，
+客户端据此隐藏入口而不是提交注定失败的作业。`custom` 表示有人手工拼了不属于三档的位组合。两个答案都
+来自创建 `lua_State` 的那个镜像（C ABI 转发进 `LibHsBaSlicer`），策略状态的权威也在那里。
+
+### 这不构成沙箱
+
+- **不做资源配额**：Lua 无法被安全中断，`while true do end` 仍能占死一个 worker。屏蔽的是越权能力，
+  不是 DoS；后者仍靠 `max_concurrent_jobs` / `max_jobs` / 进程与容器隔离。
+- 纯 Lua 值操作（`string.dump` 之类）、以及受限后仍能读到的模型与输出内容不在本轮处理范围。
+- 单机 DLL / CLI / module 消费者不调新 ABI 即保持现状：默认 `open`，无需重新编译或改配置。
+
+### 覆盖
+
+- `tests/RestApi/lua_policy_test.cpp`：`[lua]` 段的解析与默认值、环境变量覆盖优先级、预设根前缀判定
+  （`..` 逃逸、绝对/相对混写、盘符与分隔符、不存在的文件），以及 `[upload] dir` 被排除。
+- `tests/LuaSandbox/lua_sandbox_test.cpp`：受限进程里 `Untrusted` 看不到 `os`/`io`/`debug`/`package`，
+  `Trusted`（预设路径）四者全可用，`open` 下两者都可用。
+- `tests/GuiApi/lua_policy_cabi_test.cpp`：走 C ABI 的端到端证据——本进程调 `HsBaSetLuaPolicy()` 后，
+  `HsBaRunCustomPipeline()` 建立的 state 能看到该策略（命中静态库双副本时这里直接失败）。
+- `gui_custom_pipeline_test_confined`：同一个测试二进制在 `HSBA_TEST_LUA_POLICY=strict` 下的第二条 ctest
+  条目（与 `_single_thread` 同模式），证明不碰文件系统的脚本在收紧后结果不变。
+- `webui/test/e2e.test.js`：`/api/health` 能力位断言，以及内联脚本收紧、预设豁免、预设+内联取较弱者、
+  上传池永不豁免、越界 `writeFile` 以可读原因失败且不发布 `output_path`。
+
 ## 文本 CSG 不参与构建
 
 自定义流水线可以用文本而不是模型文件来描述几何：`HsBa.buildCsgModel(name, script)` 把这段文本
@@ -440,9 +524,10 @@ node server.js --rest-url http://127.0.0.1:8080 --token "$HSBA_REST_AUTH_TOKEN"
 - `HsBaTextCsgAvailable()` 返回 `0`，`HsBaBuildCsgModel()` 直接带原因拒绝，走 C ABI 的宿主与 HTTP 层
   得到一致的答案。
 
-其余一切不变：模型文件、其他流水线、Lua 脚本的其他部分照常工作。但不要把本项开关误读为沙箱——
-`pipeline_lua_source` 仍是 `luaL_openlibs` 全开的 Lua（`os.execute` 直接可用），`pipeline_lua_script`
-仍是服务端会去读的路径。关掉文本 CSG 只是移除了 Tcl 求值面，并没有让 custom 端点对脚本自身的选择安全。
+其余一切不变：模型文件、其他流水线、Lua 脚本的其他部分照常工作。文本 CSG 与 Lua 受限策略是同一个
+威胁模型的两半，各自管一段：本项开关移除了 Tcl 求值面，[Lua 受限策略](#lua-受限策略)接管了 Lua 自己的
+`os`/`io`/`require` 与文件面。两者都要开着，custom 端点才不再等于「把服务机的 shell 交给提交脚本的人」；
+缺一不可——只关 CSG 时 `pipeline_lua_source` 仍然能 `os.execute`，只开策略时 DRAW 仍然是完整 Tcl。
 
 要在部署构建里恢复该能力，配置时加 `-DHSBA_ENABLE_TEXT_CSG=ON`（同时保留提供 `opencascade[tcl]` 的
 `text-csg` vcpkg manifest feature），配置阶段会用告警把接受的风险写出来。

@@ -549,13 +549,19 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
   let consoleServer;
   let restBase;
   let output = "";
+  // Paths the Lua confinement suite needs after the server is already running: the pool the
+  // multipart cases upload into (never exemptable) and the host directory [lua] preset_dirs names.
+  let uploadsDir;
+  let presetsDir;
 
   before(async () => {
     tempDir = await mkdtemp(path.join(os.tmpdir(), "hsba-webui-e2e-"));
     const port = await freePort();
     // Multipart uploads stay enabled: the pipeline cases submit config+model the same way
     // the console's upload form does, so the pool also has to hand the file to the worker.
-    const uploadsDir = toPosix(path.join(tempDir, "uploads"));
+    uploadsDir = toPosix(path.join(tempDir, "uploads"));
+    presetsDir = toPosix(path.join(tempDir, "presets"));
+    await mkdir(presetsDir, { recursive: true });
     const ini = [
       "[server]",
       "host = 127.0.0.1",
@@ -570,6 +576,11 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
       "max_file_mb = 32",
       "[paramstore]",
       "backend =",
+      // The confinement the suite asserts: the default policy, and a preset list that deliberately
+      // includes the upload pool, so a case can prove the pool is excluded rather than merely unlisted.
+      "[lua]",
+      "policy = standard",
+      `preset_dirs = ${presetsDir};${uploadsDir}`,
       "",
     ].join("\n");
     const iniPath = path.join(tempDir, "restapi.ini");
@@ -628,6 +639,11 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
     const healthBody = await health.json();
     assert.equal(healthBody.status, "ok");
     assert.ok(Number(healthBody.uptime_seconds) >= 0);
+    // The confinement the server installed at startup, answered by the binary itself rather than by the
+    // ini it was handed: a console can only hide a feature it can see is missing.
+    assert.equal(healthBody.lua_policy, "standard");
+    assert.ok(Number.isInteger(healthBody.lua_preset_dirs) && healthBody.lua_preset_dirs >= 1,
+              JSON.stringify(healthBody));
 
     const version = await fetch(`${consoleUrlOf()}/api/version`);
     assert.equal(version.status, 200);
@@ -1460,6 +1476,133 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
       // A typo is not a missing feature: the message must not be the one a build without the
       // DRAW bridge gives, or every CSG failure would look like a configuration problem.
       assert.doesNotMatch(job.error_message, /DRAW Test Harness/, job.error_message);
+    });
+  });
+
+  /*
+   * Lua confinement: what a script that arrived over HTTP can see, and what a script the deployment
+   * installed can still see. The server in front of these cases runs the shipped default policy, so the
+   * whole suite is the REST threat model as a caller experiences it - and it is the reason the pipeline
+   * matrix above passes its scripts as text: those samples are caller data here, not host assets.
+   *
+   * Each case runs the same probe script through a different route (inline text, a path inside a preset
+   * directory, both together, a file sitting in the upload pool) and compares the reported types. The
+   * probe writes its answer into its own output file, which also proves a confined run can still write
+   * where its job was told to work.
+   */
+  describe("confines caller supplied Lua", () => {
+    /** @brief A custom pipeline script that reports the type of each library the policy could remove. */
+    function probeScript() {
+      return [
+        "function run_pipeline()",
+        "  local names = {'os', 'io', 'debug', 'package', 'require', 'HsBa', 'SQLiteAdapter'}",
+        "  local parts = {}",
+        "  for i = 1, #names do",
+        "    parts[i] = names[i] .. '=' .. type(_G[names[i]])",
+        "  end",
+        "  local report = table.concat(parts, ' ')",
+        "  HsBa.writeFile(output_path, report)",
+        "  HsBa.setOutputPath(output_path)",
+        "  return report",
+        "end",
+        "",
+      ].join("\n");
+    }
+
+    /** @brief Submit one custom job and wait for it, returning the job alongside its output path. */
+    async function submitProbe(name, config) {
+      const outputPath = toPosix(path.join(tempDir, "lua", `${name}.txt`));
+      await mkdir(path.dirname(outputPath), { recursive: true });
+      const submit = await fetch(`${consoleUrlOf()}/api/jobs/custom`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ output_path: outputPath, entry_func: "run_pipeline", ...config }),
+      });
+      const body = await submit.text();
+      assert.equal(submit.status, 202, body);
+      const job = await waitForTerminalJob(consoleUrlOf(), JSON.parse(body).id);
+      return { job, outputPath };
+    }
+
+    /** @brief Read back the `name=type` list the probe wrote for itself. */
+    async function reportOf(outputPath) {
+      const text = (await readFile(outputPath, "utf8")).trim();
+      const seen = {};
+      for (const pair of text.split(" ")) {
+        const [name, type] = pair.split("=");
+        seen[name] = type;
+      }
+      assert.ok(Object.keys(seen).length > 0, `the probe left nothing in ${outputPath}: '${text}'`);
+      return seen;
+    }
+
+    /** @brief The libraries a confined run must not have, and the surface it must keep. */
+    async function assertConfined(outputPath) {
+      const seen = await reportOf(outputPath);
+      for (const name of ["os", "io", "debug", "package", "require"]) {
+        assert.equal(seen[name], "nil", `a caller supplied script can still reach ${name}`);
+      }
+      // Confinement is not disabled: the pipeline surface stays, or every real job would fail too.
+      assert.equal(seen.HsBa, "table");
+      return seen;
+    }
+
+    it("takes the host libraries away from inline script text", async () => {
+      const { job, outputPath } = await submitProbe("inline", { pipeline_lua_source: probeScript() });
+      assert.equal(job.state, "success", job.error_message);
+      const seen = await assertConfined(outputPath);
+      // "standard" is the shipped default, which leaves the database surface registered; strict takes it
+      // away as well, and the health probe above is what told a client which one this server chose.
+      assert.equal(seen.SQLiteAdapter, "table");
+    });
+
+    it("leaves a script under a preset directory untouched", async () => {
+      const presetScript = toPosix(path.join(presetsDir, "host_pipeline.lua"));
+      await writeFile(presetScript, probeScript(), "utf8");
+      const { job, outputPath } = await submitProbe("preset", { pipeline_lua_script: presetScript });
+      assert.equal(job.state, "success", job.error_message);
+      const seen = await reportOf(outputPath);
+      for (const name of ["os", "io", "debug", "package"]) {
+        assert.equal(seen[name], "table", `the preset exemption did not reach ${name}`);
+      }
+      assert.equal(seen.require, "function");
+    });
+
+    it("degrades a preset script that arrives with request text", async () => {
+      // One interpreter, two authors: the weaker classification governs the whole state, so pairing a
+      // host path with the caller's own text cannot buy back the libraries the path had earned.
+      const presetScript = toPosix(path.join(presetsDir, "host_prelude.lua"));
+      await writeFile(presetScript, probeScript(), "utf8");
+      const { job, outputPath } = await submitProbe("mixed", {
+        pipeline_lua_script: presetScript,
+        pipeline_lua_source: "machine = { layer_height = 0.2 }\n",
+      });
+      assert.equal(job.state, "success", job.error_message);
+      await assertConfined(outputPath);
+    });
+
+    it("never exempts the upload pool", async () => {
+      // The ini of this run lists the pool among the preset directories on purpose. A caller that can
+      // upload a model can also put a script there and name its path, so the denial has to outrank the
+      // exemption - otherwise the whole preset mechanism would be one POST away from a full interpreter.
+      const uploaded = path.join(uploadsDir, "caller_pipeline.lua");
+      await mkdir(path.dirname(uploaded), { recursive: true });
+      await writeFile(uploaded, probeScript(), "utf8");
+      const { job, outputPath } = await submitProbe("uploaded", { pipeline_lua_script: toPosix(uploaded) });
+      assert.equal(job.state, "success", job.error_message);
+      await assertConfined(outputPath);
+    });
+
+    it("refuses a confined run that writes outside its own directories", async () => {
+      const escape = toPosix(path.join(tempDir, "outside-the-job.txt"));
+      const source =
+        `function run_pipeline()\n  HsBa.writeFile('${escape}', 'x')\n  return 'done'\nend\n`;
+      const { job } = await submitProbe("escape", { pipeline_lua_source: source });
+      assert.equal(job.state, "failed", JSON.stringify(job));
+      // The reason has to name the policy, or a caller debugs a missing file instead of a refused path.
+      assert.match(job.error_message, /writeFile blocked by the Lua policy/, job.error_message);
+      assert.equal(job.output_path, "", `${job.error_message} still published an output path`);
+      assert.ok(!existsSync(escape), `${escape} was written although the run reported a refusal`);
     });
   });
 });

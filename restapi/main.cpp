@@ -25,34 +25,9 @@ void PrintUsage(const char* argv0)
                  "  --require-tls     Refuse to start unless a certificate/key pair is set\n"
                  "  --help            Show this message\n"
                  "Environment fallbacks (used only when the ini leaves the value empty):\n"
-                 "  HSBA_REST_AUTH_TOKEN, HSBA_REST_TLS_CERT, HSBA_REST_TLS_KEY\n",
+                 "  HSBA_REST_AUTH_TOKEN, HSBA_REST_TLS_CERT, HSBA_REST_TLS_KEY\n"
+                 "  HSBA_LUA_POLICY, HSBA_LUA_PRESET_DIRS\n",
                  argv0);
-}
-
-// Credential material is read from the environment only when the ini did not carry it, so a
-// container image can keep restapi.ini token-free and inject the secret at run time.
-void ApplyEnvFallbacks(HsBa::Slicer::RestApi::ServerConfig& cfg)
-{
-    const auto fill_from_env = [](const char* var_name, std::string& target) -> bool
-    {
-        if (!target.empty())
-        {
-            return false;
-        }
-        const char* const value = std::getenv(var_name);
-        if (value == nullptr || *value == '\0')
-        {
-            return false;
-        }
-        target = value;
-        return true;
-    };
-    if (fill_from_env("HSBA_REST_AUTH_TOKEN", cfg.auth_token))
-    {
-        cfg.auth_enabled = true;
-    }
-    fill_from_env("HSBA_REST_TLS_CERT", cfg.tls_cert);
-    fill_from_env("HSBA_REST_TLS_KEY", cfg.tls_key);
 }
 }  // namespace
 
@@ -122,7 +97,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    ApplyEnvFallbacks(cfg);
+    HsBa::Slicer::RestApi::ApplyEnvFallbacks(cfg);
 
     if (!host_override.empty())
     {

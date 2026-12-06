@@ -40,6 +40,26 @@
       }
     },
     {
+      "name": "x64-debug-restapi",
+      "displayName": "x64 Debug + REST API",
+      "description": "Desktop build with the optional HsBaSlicerRestServer; enables the vcpkg rest-api manifest feature (cpp-httplib). Drops text CSG (HSBA_ENABLE_TEXT_CSG=AUTO resolves OFF).",
+      "inherits": "x64-debug",
+      "cacheVariables": {
+        "HSBA_BUILD_REST_API": "ON"
+      },
+      "environment": {
+        "VCPKG_MANIFEST_FEATURES": "rest-api"
+      }
+    },
+    {
+      "name": "x64-release-restapi",
+      "displayName": "x64 Release + REST API",
+      "inherits": "x64-debug-restapi",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
       "name": "linux-debug",
       "displayName": "Linux Debug",
       "generator": "Ninja",
@@ -104,6 +124,26 @@
             ]
           }
         }
+      }
+    },
+    {
+      "name": "linux-debug-restapi",
+      "displayName": "Linux Debug + REST API",
+      "description": "Desktop build with the optional HsBaSlicerRestServer; enables the vcpkg rest-api manifest feature (cpp-httplib). Drops text CSG (HSBA_ENABLE_TEXT_CSG=AUTO resolves OFF).",
+      "inherits": "linux-debug",
+      "cacheVariables": {
+        "HSBA_BUILD_REST_API": "ON"
+      },
+      "environment": {
+        "VCPKG_MANIFEST_FEATURES": "rest-api"
+      }
+    },
+    {
+      "name": "linux-release-restapi",
+      "displayName": "Linux Release + REST API",
+      "inherits": "linux-debug-restapi",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
       }
     },
     {
@@ -254,6 +294,26 @@
       }
     },
     {
+      "name": "macos-debug-restapi",
+      "displayName": "macOS Debug + REST API",
+      "description": "Desktop build with the optional HsBaSlicerRestServer; enables the vcpkg rest-api manifest feature (cpp-httplib). Drops text CSG (HSBA_ENABLE_TEXT_CSG=AUTO resolves OFF).",
+      "inherits": "macos-debug",
+      "cacheVariables": {
+        "HSBA_BUILD_REST_API": "ON"
+      },
+      "environment": {
+        "VCPKG_MANIFEST_FEATURES": "rest-api"
+      }
+    },
+    {
+      "name": "macos-release-restapi",
+      "displayName": "macOS Release + REST API",
+      "inherits": "macos-debug-restapi",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
       "name": "ios-release",
       "displayName": "iOS Release",
       "generator": "Xcode",
@@ -303,6 +363,16 @@
       "configurePreset": "x64-release"
     },
     {
+      "name": "x64-debug-restapi",
+      "displayName": "Build x64 Debug + REST API (Ninja)",
+      "configurePreset": "x64-debug-restapi"
+    },
+    {
+      "name": "x64-release-restapi",
+      "displayName": "Build x64 Release + REST API (Ninja)",
+      "configurePreset": "x64-release-restapi"
+    },
+    {
       "name": "macos-release",
       "displayName": "Build macOS Release (Ninja)",
       "configurePreset": "macos-release"
@@ -321,6 +391,26 @@
       "name": "linux-release",
       "displayName": "Build Linux Release (Ninja)",
       "configurePreset": "linux-release"
+    },
+    {
+      "name": "linux-debug-restapi",
+      "displayName": "Build Linux Debug + REST API (Ninja)",
+      "configurePreset": "linux-debug-restapi"
+    },
+    {
+      "name": "linux-release-restapi",
+      "displayName": "Build Linux Release + REST API (Ninja)",
+      "configurePreset": "linux-release-restapi"
+    },
+    {
+      "name": "macos-debug-restapi",
+      "displayName": "Build macOS Debug + REST API (Ninja)",
+      "configurePreset": "macos-debug-restapi"
+    },
+    {
+      "name": "macos-release-restapi",
+      "displayName": "Build macOS Release + REST API (Ninja)",
+      "configurePreset": "macos-release-restapi"
     },
     {
       "name": "linux-coverage",
