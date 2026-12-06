@@ -35,6 +35,7 @@ execute_process(
             -VcpkgJsonPath "${CMAKE_SOURCE_DIR}/vcpkg.json"
             -Features "${VCPKG_MANIFEST_FEATURES}"
             -NoDefaultFeatures "${VCPKG_MANIFEST_NO_DEFAULT_FEATURES}"
+            -NoticesPath "${CMAKE_CURRENT_BINARY_DIR}/THIRD-PARTY-NOTICES.txt"
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     RESULT_VARIABLE SCRIPT_RESULT
     OUTPUT_VARIABLE SCRIPT_OUTPUT

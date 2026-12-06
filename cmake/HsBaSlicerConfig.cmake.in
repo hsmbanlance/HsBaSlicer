@@ -2,13 +2,43 @@
 
 include(CMakeFindDependencyMacro)
 
-# Public dependencies required by HsBaSlicer headers
-find_dependency(Eigen3)
-find_dependency(magic_enum)
-find_dependency(Clipper2)
-find_dependency(Lua)
-find_dependency(Protobuf)
-find_dependency(OpenSSL)
+# HsBaSlicer 导出接口的依赖闭合：第三方库本体不随安装树分发（二进制分发包仅含
+# 自带产物 + applocal 运行时），消费者须在同一 vcpkg 环境中解析以下依赖。
+find_dependency(Eigen3 CONFIG REQUIRED)
+find_dependency(magic_enum CONFIG REQUIRED)
+find_dependency(Boost CONFIG REQUIRED COMPONENTS date_time dll iostreams locale log nowide)
+find_dependency(protobuf CONFIG REQUIRED)
+find_dependency(unofficial-lua CONFIG REQUIRED)
+find_dependency(OpenSSL REQUIRED)
+find_dependency(ZLIB CONFIG REQUIRED)
+find_dependency(PNG CONFIG REQUIRED)
+find_dependency(Freetype CONFIG REQUIRED)
+find_dependency(miniz CONFIG REQUIRED)
+find_dependency(Imath CONFIG REQUIRED)
+find_dependency(TBB CONFIG REQUIRED)
+find_dependency(yaml-cpp CONFIG REQUIRED)
+find_dependency(tinyxml2 CONFIG REQUIRED)
+find_dependency(RapidJSON CONFIG REQUIRED)
+find_dependency(bit7z CONFIG REQUIRED)
+find_dependency(libjpeg-turbo CONFIG REQUIRED)  # 接口含 turbojpeg / turbojpeg-static 条件引用
+find_dependency(blosc CONFIG REQUIRED)
+# 组件形式加载 connector，否则 Sqlpp11Targets 的接口目标（SQLite::SQLite3 等）不会被创建
+find_dependency(Sqlpp11 CONFIG REQUIRED COMPONENTS SQLite3 MySQL PostgreSQL)
+find_dependency(OpenVDB REQUIRED)         # vcpkg 仅提供 FindOpenVDB（MODULE）
+find_dependency(OpenCV CONFIG REQUIRED)
+
+# 项目经 pkg-config 链接 Clipper2，导出接口保留了 PkgConfig::Clipper2 目标名，
+# 此处重建同名导入目标（pkgconf 由 vcpkg 工具链注入 PATH/PKG_CONFIG_PATH）。
+find_dependency(PkgConfig)
+pkg_check_modules(Clipper2 REQUIRED IMPORTED_TARGET clipper2)
+
+# copyleft 内核（CGAL / OpenCASCADE / libigl-copyleft）仅在 HSBA_COPL 开启的构建中
+# 出现在导出接口里，按配置时解析结果条件查找。
+if("@HSBA_COPL@" STREQUAL "ON")
+    find_dependency(CGAL CONFIG REQUIRED)
+    find_dependency(OpenCASCADE CONFIG REQUIRED)
+    find_dependency(libigl CONFIG REQUIRED)
+endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/HsBaSlicerTargets.cmake")
 

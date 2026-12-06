@@ -43,6 +43,12 @@ set_target_properties(${TARGET_NAME} PROPERTIES DEBUG_POSTFIX "d")
 
 project("HsBaSlicer" VERSION 1.0.0)
 
+# 禁用 CMake 用户/系统包注册表：历史 spike 构建（export(PACKAGE)）会把过期路径
+# （如 out/spike/occtcfg3 的 OpenCASCADE）注入 find_package，污染正常配置。
+# 依赖统一由 vcpkg 工具链与显式 *_DIR 提供，不依赖机器级注册表状态。
+set(CMAKE_FIND_USE_PACKAGE_REGISTRY OFF)
+set(CMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY OFF)
+
 include_directories(${CMAKE_SOURCE_DIR})
 
 # Include static feature checks and run them early so results can influence configuration
@@ -602,6 +608,46 @@ if(NOT ANDROID AND NOT IOS AND NOT HSBA_GAME_CONSOLE)
   endif()
 endif()
 
+# 安装后消费者的头文件搜索接口：伞形目标的公开头全部安装于 include/HsBaSlicer 下，
+# 消费者按仓库根相对路径 include（"pipelinetypes/..."、"fdm_pipeline.h" 等）。
+# install(TARGETS) 在调用时快照导出属性，故必须设置在其之前。
+target_include_directories(LibHsBaSlicer INTERFACE $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/HsBaSlicer>)
+target_include_directories(DllHsBaSlicer INTERFACE $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/HsBaSlicer>)
+
+# 开源合规：本体协议 + vcpkg 三方库协议（copyright 文件，随当前三元组目录），
+# find_package 安装树与二进制分发包（dist 脚本调 cmake --install）均随行携带。
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE.txt
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/licenses
+)
+# 第三方许可索引（version 模块配置时生成，含 boost 等 port 未携带文本的 SPDX/主页）
+if(EXISTS "${CMAKE_BINARY_DIR}/version/THIRD-PARTY-NOTICES.txt")
+    install(FILES ${CMAKE_BINARY_DIR}/version/THIRD-PARTY-NOTICES.txt
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/licenses
+    )
+endif()
+set(_hsba_vcpkg_share "${CMAKE_BINARY_DIR}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}/share")
+if(EXISTS "${_hsba_vcpkg_share}")
+    # 仅拷各 port 顶层 copyright 文本；boost-* 拆分 port 同为 BSL-1.0 定制协议，
+    # 合并到单个 thirdparty/boost 目录，不生成成批 boost-XXX 文件夹。
+    install(CODE "
+set(_src \"${_hsba_vcpkg_share}\")
+set(_dst \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/HsBaSlicer/licenses/thirdparty\")
+file(GLOB _hsba_ports LIST_DIRECTORIES true \"\${_src}/*\")
+foreach(_p IN LISTS _hsba_ports)
+    if(IS_DIRECTORY \"\${_p}\" AND EXISTS \"\${_p}/copyright\")
+        get_filename_component(_n \"\${_p}\" NAME)
+        if(_n MATCHES \"^boost\")
+            set(_n boost)
+        endif()
+        set(_dir \"\${_dst}/\${_n}\")
+        if(NOT EXISTS \"\${_dir}/copyright\")
+            file(COPY \"\${_p}/copyright\" DESTINATION \"\${_dir}\")
+        endif()
+    endif()
+endforeach()
+")
+endif()
+
 # LibHsBaSlicer
 install(TARGETS LibHsBaSlicer
     EXPORT HsBaSlicerTargets
@@ -659,6 +705,7 @@ install(FILES
     DllHsBaSlicer/initialize.h
     DllHsBaSlicer/model_preprocess.h
     DllHsBaSlicer/lua_register.h
+    DllHsBaSlicer/lua_policy.h
     DllHsBaSlicer/event_source_register.h
     DllHsBaSlicer/version_info.h
     DllHsBaSlicer/progress_stage.h
@@ -679,6 +726,8 @@ install(FILES
     fileoperator/param_convert.hpp
     fileoperator/param_schema.hpp
     fileoperator/param_store.hpp
+    # param_schema/param_store 的传递依赖（SQL 适配器抽象层）
+    fileoperator/sql_adapter.hpp
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/HsBaSlicer/fileoperator
 )
 
@@ -686,6 +735,14 @@ install(FILES
 install(FILES
     base/IModel.hpp
     base/singleton.hpp
+    # 传递闭包：any_object（ParamStore/反射）、error（异常类型）、
+    # contracts/concepts/delegate/InplaceVector 被上面已安装头直接/间接 include
+    base/any_object.hpp
+    base/contracts.hpp
+    base/concepts.hpp
+    base/delegate.hpp
+    base/error.hpp
+    base/InplaceVector.hpp
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/HsBaSlicer/base
 )
 
@@ -750,6 +807,9 @@ install(FILES
 install(FILES
     paths/IPath.hpp
     paths/pointspath.hpp
+    # LibHsBaSlicer/path_generator.hpp 的传递依赖
+    paths/gcodepath.hpp
+    paths/layerspath.hpp
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/HsBaSlicer/paths
 )
 
@@ -760,22 +820,34 @@ install(FILES
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/HsBaSlicer/convert
 )
 
-# proto 生成的头文件
+# ---------------------------------------------------------------------------
+# proto：协议源文件 + protobuf 生成代码
+# 不依赖 HSBA_PROTOBUF_OUT：协议定义与 C++ 生成代码随库始终导出，
+# 便于消费者按 ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/proto 下的 .proto
+# 重新生成其它语言代码或对齐 protobuf 版本重新编译。
+# ---------------------------------------------------------------------------
+
+# .proto 协议源文件（权威协议定义）
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/proto/
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/proto
+    FILES_MATCHING PATTERN "*.proto"
+)
+
+# proto 生成的 C++ 头文件（编译期使用，与 HsBaSlicerProto 的 INSTALL_INTERFACE 对齐）
 install(DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/proto/
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/HsBaSlicer/proto
     FILES_MATCHING PATTERN "*.pb.h"
 )
 
-# proto 多语言导出文件
+# proto 生成的 C++ 源文件（源码级集成/重新编译用）
+install(DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/proto/
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/proto/cpp
+    FILES_MATCHING PATTERN "*.pb.cc"
+)
+
+# proto 其它语言导出文件（仅 HSBA_PROTOBUF_OUT 开启时生成；
+# cpp 目录与上面的原生生成代码同源，不再重复安装）
 if(HSBA_PROTOBUF_OUT)
-    install(DIRECTORY ${HSBA_PROTO_OUT_DIRECTORY}/protobuf/
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/proto
-    )
-    if(HSBA_PROTO_OUT_CPP)
-        install(DIRECTORY ${HSBA_PROTO_OUT_DIRECTORY}/cpp/
-            DESTINATION ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/proto/cpp
-        )
-    endif()
     if(HSBA_PROTO_OUT_CSHARP)
         install(DIRECTORY ${HSBA_PROTO_OUT_DIRECTORY}/cs/
             DESTINATION ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/proto/cs
@@ -797,6 +869,20 @@ if(HSBA_PROTOBUF_OUT)
         )
     endif()
 endif()
+
+# ---------------------------------------------------------------------------
+# Lua 脚本开发支持：LuaLS 配置与类型注解库
+# .luarc.json 的 workspace.library 以相对路径 "types" 引用注解目录，
+# 两者必须同级安装；用户将 lua/ 目录内容复制到脚本工程根目录
+# 即可获得 HsBa API 的 IDE 补全与全局变量白名单。
+# ---------------------------------------------------------------------------
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/.luarc.json
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/lua
+)
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/types/
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/lua/types
+    FILES_MATCHING PATTERN "*.d.lua"
+)
 
 # 导出 CMake Targets 文件
 install(EXPORT HsBaSlicerTargets
@@ -852,3 +938,20 @@ endif()
 if(HSBA_SLICER_BUILD_DOCS)
   add_subdirectory("docs")
 endif()
+
+#dist：组装二进制分发包（与 docs 同为 opt-in 目标：cmake --build . --target dist，
+#普通构建与 cmake --install 均不触发）。分发包 = install 产物 + 构建期 applocal
+#部署在 bin/<Config> 的第三方运行时库；是否携带由三元组决定的 BUILD_SHARED_LIBS
+#判定（静态三元组无第三方动态库），三元组/路径信息经参数传入脚本。
+set(_hsba_dist_args
+    -NoProfile -ExecutionPolicy Bypass
+    -File "${CMAKE_CURRENT_SOURCE_DIR}/scripts/pack_binary_dist.ps1"
+    -BuildDir "${CMAKE_CURRENT_BINARY_DIR}"
+    -Config "$<CONFIG>")
+if(VCPKG_TARGET_TRIPLET)
+    list(APPEND _hsba_dist_args -Triplet "${VCPKG_TARGET_TRIPLET}")
+endif()
+add_custom_target(dist
+    COMMAND ${POWERSHELL_EXECUTABLE} ${_hsba_dist_args}
+    COMMENT "Packaging HsBaSlicer binary distribution (install tree + third-party runtime libs)"
+    VERBATIM)
