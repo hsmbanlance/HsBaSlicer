@@ -3,7 +3,7 @@ schema_version: 1
 locale: zh-CN
 branch: dev
 nodes_managed: true
-exported_at: "2026-11-25T01:30:11Z"
+exported_at: "2026-12-06T07:44:32Z"
 modules:
     "":
         dir_name: HsBaSlicer 多工艺切片引擎根工程

@@ -16,17 +16,19 @@
 - [rest-webui.yml](file://.github/workflows/rest-webui.yml)
 - [docker-rest-api.yml](file://.github/workflows/docker-rest-api.yml)
 - [publish-wiki.yml](file://.github/workflows/publish-wiki.yml)
+- [release-binaries.yml](file://.github/workflows/release-binaries.yml)
+- [pack_binary_dist.ps1](file://scripts/pack_binary_dist.ps1)
 - [action.yml](file://.github/actions/macos-toolchain/action.yml)
 </cite>
 
 ## 更新摘要
 **变更内容**   
-- 引入 vcpkg 基线固定机制，通过 `vcpkg-configuration.json` 锁定 `93ad765c7b66ab9ce97469ec23a90b15c3a14ee5`，确保依赖版本可重现
-- 所有 CMake 配置步骤增加网络失败重试机制（最多 5 次），自动清理构建目录并等待 30 秒后重试，解决 vcpkg 将连接失败视为非瞬态错误的问题
-- macOS 工具链复合动作中明确说明 CMake 4.5.x 的 `source_group(TREE)` 严格检查已通过 vcpkg baseline 中的补丁修复，无需额外版本固定
-- Docker REST API 工作流新增 `vcpkg_baseline` 输入参数，支持运行时覆盖 vcpkg git 基线
-- Android 和 iOS 构建工作流统一采用与 Linux/macOS 相同的重试策略，提升移动平台构建稳定性
-- 优化 vcpkg 二进制缓存后端配置，使用 GitHub Actions 缓存作为读写后端
+- 新增 `release-binaries` 工作流，实现 Windows/Linux/macOS 桌面三平台、Android arm64、iOS arm64 的统一发布流水线
+- 引入 `scripts/pack_binary_dist.ps1` 分发包组装脚本，基于 `cmake --install` 安装树打包二进制产物、第三方运行时、协议与许可证文件
+- CMake 安装树完善：头文件按 `include/HsBaSlicer/<模块>` 组织，proto 源文件与生成代码分别进入 `share/HsBaSlicer/proto` 与 `include/HsBaSlicer/proto`，REST API 服务端与 `restapi.ini` 随 Linux 构建一并安装
+- Android 与 iOS 目标在发布流程中复用既有构建逻辑，统一输出带 manifest 的 zip 分发包；Linux 额外产出 deb 与 Arch pkg.tar.zst
+- 所有平台配置步骤沿用“最多 5 次重试 + 清理构建目录 + 等待 30 秒”的网络容错策略，确保 vcpkg 依赖下载失败不会导致构建中断
+- GitHub Release 在推送 `v*` 标签或手动触发时一次性上传全部平台产物，未填写 tag 的手动触发仅上传 artifact 并跳过发布
 
 ## 目录
 1. [引言](#引言)
@@ -40,17 +42,18 @@
 9. [结论](#结论)
 
 ## 引言
-本仓库的持续集成与持续交付体系围绕 C++ 多平台构建、Node.js WebUI 控制台、Docker REST API 镜像以及覆盖率门禁四个维度组织。根 `CMakeLists.txt` 通过 vcpkg 管理依赖，按桌面/移动/游戏机平台切换可选能力；`.github/workflows` 下每个工作流对应一个明确的职责：矩阵编译、平台构建、覆盖率门禁、WebUI 语法与冒烟测试、Docker 镜像静态检查与冒烟、Wiki 发布。
+本仓库的持续集成与持续交付体系围绕 C++ 多平台构建、Node.js WebUI 控制台、Docker REST API 镜像以及覆盖率门禁四个维度组织。根 `CMakeLists.txt` 通过 vcpkg 管理依赖，按桌面/移动/游戏机平台切换可选能力；`.github/workflows` 下每个工作流对应一个明确的职责：矩阵编译、平台构建、覆盖率门禁、WebUI 语法与冒烟测试、Docker 镜像静态检查与冒烟、Wiki 发布，以及本次新增的二进制分发包发布流水线。
 
-作者意图是把"CI/CD 流水线增强"拆成可独立验证的阶段：先保证多平台构建和测试全绿，再叠加 REST API 端到端测试、覆盖率门禁与 Docker 镜像冒烟。文档严格依据源码与工作流实现说明设计取舍，例如 Linux 矩阵单独启用 REST API、macOS 保持默认关闭；覆盖率门禁对 core 模块与其他模块分别设置阈值；Docker 工作流仅在手动触发时执行完整构建，避免 PR 中冷编译拖慢反馈。
+作者意图是把"CI/CD 流水线增强"拆成可独立验证的阶段：先保证多平台构建和测试全绿，再叠加 REST API 端到端测试、覆盖率门禁与 Docker 镜像冒烟，最后通过统一的 release 工作流把各平台产物打包为可直接使用的分发包。文档严格依据源码与工作流实现说明设计取舍，例如 Linux 矩阵单独启用 REST API、macOS 保持默认关闭；覆盖率门禁对 core 模块与其他模块分别设置阈值；Docker 工作流仅在手动触发时执行完整构建，避免 PR 中冷编译拖慢反馈。
 
-**更新** 随着 vcpkg 基线固定机制和网络重试机制的引入，构建系统现在具备更强的稳定性和可重现性。所有平台的 CMake 配置都包含自动重试逻辑，能够优雅处理网络波动导致的依赖下载失败。
+**更新** 随着 `release-binaries` 工作流与 `pack_binary_dist.ps1` 分发包脚本的引入，项目现在具备从多平台构建到 GitHub Release 的完整 CD 能力；CMake 安装树同时服务于 `find_package` 消费者与二进制分发包，使开发者与终端用户都能获得一致的安装体验。
 
 ## 项目结构
-CI/CD 相关代码集中在两处：
+CI/CD 相关代码集中在以下位置：
 - 顶层 `CMakeLists.txt` 和 `CMakePresets.json`：定义编译器标准、可选功能（REST API、Copyleft 内核、测试、文档）、vcpkg 工具链、安装规则与子目录装配，以及标准化的构建预设。
-- `.github/workflows/`：GitHub Actions 工作流，覆盖 Windows/Linux/macOS/iOS/Android 构建、覆盖率、WebUI、Docker 镜像与 Wiki 发布。
+- `.github/workflows/`：GitHub Actions 工作流，覆盖 Windows/Linux/macOS/iOS/Android 构建、覆盖率、WebUI、Docker 镜像、Wiki 发布与二进制分发包发布。
 - `.github/actions/macos-toolchain/`：macOS 专用工具链安装复合动作，统一管理 Homebrew 依赖安装。
+- `scripts/pack_binary_dist.ps1`：PowerShell 分发包组装脚本，由 CMake `dist` 目标调用，也可手动运行。
 
 ```mermaid
 graph TB
@@ -59,6 +62,7 @@ Presets["CMake 预设配置<br/>CMakePresets.json"]
 VcpkgConfig["vcpkg 基线配置<br/>vcpkg-configuration.json"]
 GHActions[".github/workflows/<br/>GitHub Actions 工作流"]
 MacToolchain[".github/actions/macos-toolchain/<br/>macOS 工具链复合动作"]
+PackScript["scripts/pack_binary_dist.ps1<br/>分发包组装脚本"]
 Multi["cmake-multi-platform.yml<br/>三平台矩阵 + REST 端到端"]
 BuildWin["build-windows.yml<br/>Windows 手动构建"]
 BuildLinux["build-linux.yml<br/>Linux 手动构建 + 测试"]
@@ -69,10 +73,12 @@ Coverage["test-coverage.yml<br/>gcov 覆盖率门禁"]
 WebUI["rest-webui.yml<br/>Node 语法 + 冒烟"]
 Docker["docker-rest-api.yml<br/>镜像静态检查 + 冒烟"]
 Wiki["publish-wiki.yml<br/>repowiki → GitHub Wiki"]
+Release["release-binaries.yml<br/>多平台分发包 + GitHub Release"]
 Root --> GHActions
 Presets --> GHActions
 VcpkgConfig --> GHActions
 MacToolchain --> BuildMac
+PackScript --> Release
 GHActions --> Multi
 GHActions --> BuildWin
 GHActions --> BuildLinux
@@ -83,6 +89,7 @@ GHActions --> Coverage
 GHActions --> WebUI
 GHActions --> Docker
 GHActions --> Wiki
+GHActions --> Release
 ```
 
 **图表来源**
@@ -90,17 +97,20 @@ GHActions --> Wiki
 - [CMakePresets.json:1-353](file://CMakePresets.json#L1-L353)
 - [vcpkg-configuration.json:1-21](file://vcpkg-configuration.json#L1-L21)
 - [action.yml:1-21](file://.github/actions/macos-toolchain/action.yml#L1-L21)
+- [pack_binary_dist.ps1:1-128](file://scripts/pack_binary_dist.ps1#L1-L128)
 - [cmake-multi-platform.yml:1-564](file://.github/workflows/cmake-multi-platform.yml#L1-L564)
 - [build-android.yml:1-144](file://.github/workflows/build-android.yml#L1-L144)
 - [build-ios.yml:1-140](file://.github/workflows/build-ios.yml#L1-L140)
 - [rest-webui.yml:1-79](file://.github/workflows/rest-webui.yml#L1-L79)
 - [docker-rest-api.yml:1-153](file://.github/workflows/docker-rest-api.yml#L1-L153)
+- [release-binaries.yml:1-564](file://.github/workflows/release-binaries.yml#L1-L564)
 
 **章节来源**
-- [CMakeLists.txt:1-796](file://CMakeLists.txt#L1-L796)
+- [CMakeLists.txt:1-958](file://CMakeLists.txt#L1-L958)
 - [CMakePresets.json:1-353](file://CMakePresets.json#L1-L353)
 - [vcpkg-configuration.json:1-21](file://vcpkg-configuration.json#L1-L21)
 - [action.yml:1-21](file://.github/actions/macos-toolchain/action.yml#L1-L21)
+- [pack_binary_dist.ps1:1-128](file://scripts/pack_binary_dist.ps1#L1-L128)
 - [cmake-multi-platform.yml:1-564](file://.github/workflows/cmake-multi-platform.yml#L1-L564)
 
 ## 核心组件
@@ -121,8 +131,10 @@ GHActions --> Wiki
 | WebUI 控制台 | `rest-webui.yml` | 对 webui 下 JS 做语法检查并运行 `node --test` | 仅监听 `webui/**` 变更，不依赖 C++ 工具链 |
 | Docker REST API | `docker-rest-api.yml` | 静态检查 Dockerfile 与忽略规则，手动触发时构建镜像并访问 `/api/health`、`/api/version` | 非 Dispatch 时 build job 跳过是预期行为 |
 | Wiki 发布 | `publish-wiki.yml` | 把 `.qoder/repowiki` 转换为 GitHub Wiki 页面 | 需要预先初始化 wiki 仓库 |
+| **二进制分发包发布** | `release-binaries.yml` | 三平台桌面 + Android + iOS 统一构建，调用 `pack_binary_dist.ps1` 打包，推送 `v*` 标签时创建 GitHub Release | 手动触发未填 tag 时仅上传 artifact |
+| **分发包组装脚本** | `scripts/pack_binary_dist.ps1` | 基于 `cmake --install` 安装树，复制第三方运行时、主程序、日志配置、调试符号与测试可执行文件，生成 manifest 并可选压缩 | 需传入有效 `BuildDir`，动态三元组才携带第三方 DLL/SO/DYLIB |
 
-**更新** vcpkg 基线固定机制确保了依赖版本的可重现性，所有平台的 CMake 配置都包含了健壮的网络重试逻辑，显著提升了构建稳定性。
+**更新** 新增的 `release-binaries` 工作流与 `pack_binary_dist.ps1` 脚本补齐了从构建到发布的完整链路；CMake 安装树同时服务 `find_package` 消费者与二进制分发包，使安装体验保持一致。
 
 **章节来源**
 - [CMakeLists.txt:182-216](file://CMakeLists.txt#L182-L216)
@@ -136,6 +148,8 @@ GHActions --> Wiki
 - [rest-webui.yml:1-79](file://.github/workflows/rest-webui.yml#L1-L79)
 - [docker-rest-api.yml:1-153](file://.github/workflows/docker-rest-api.yml#L1-L153)
 - [publish-wiki.yml:1-110](file://.github/workflows/publish-wiki.yml#L1-L110)
+- [release-binaries.yml:1-564](file://.github/workflows/release-binaries.yml#L1-L564)
+- [pack_binary_dist.ps1:1-128](file://scripts/pack_binary_dist.ps1#L1-L128)
 
 ## 架构总览
 CI/CD 架构不是单一流水线，而是由多个相互解耦的工作流组成：
@@ -147,6 +161,7 @@ Trigger --> |push/PR to master| Matrix["多平台矩阵构建<br/>Windows/Linux/
 Trigger --> |修改 webui| WebUIJob["WebUI 语法与测试"]
 Trigger --> |修改 docker| DockerLint["Docker 静态检查"]
 Trigger --> |PR/Dispatch| Coverage["覆盖率门禁"]
+Trigger --> |推送 v* 标签| Release["release-binaries 发布流水线"]
 Trigger --> |手动触发| DockerBuild["Docker 镜像构建 + 冒烟"]
 Trigger --> |推送 repowiki| Wiki["Wiki 发布"]
 Matrix --> VcpkgBase["vcpkg 基线固定<br/>依赖版本可重现"]
@@ -156,6 +171,12 @@ Matrix --> RestTest["REST API 单元测试"]
 Matrix --> E2E["Node 端到端测试"]
 Matrix --> AndroidBuild["Android 构建"]
 Matrix --> IOSBuild["iOS 构建"]
+Release --> Pack["pack_binary_dist.ps1 组装分发包"]
+Pack --> Manifest["生成 dist-manifest.json"]
+Manifest --> Zip["压缩为 ZIP"]
+Zip --> DebArch["Linux 额外打包 deb + Arch"]
+DebArch --> Upload["上传 artifact"]
+Upload --> GHRelease["推送 v* 标签时创建 GitHub Release"]
 WebUIJob --> Syntax["node --check 六个 JS 文件"]
 WebUIJob --> NodeTest["node --test"]
 DockerLint --> CheckDocker["docker build --check"]
@@ -173,6 +194,8 @@ IOSBuild --> Verify["验证静态库和符号"]
 - [test-coverage.yml:16-102](file://.github/workflows/test-coverage.yml#L16-L102)
 - [build-android.yml:1-144](file://.github/workflows/build-android.yml#L1-L144)
 - [build-ios.yml:1-140](file://.github/workflows/build-ios.yml#L1-L140)
+- [release-binaries.yml:1-564](file://.github/workflows/release-binaries.yml#L1-L564)
+- [pack_binary_dist.ps1:1-128](file://scripts/pack_binary_dist.ps1#L1-L128)
 
 ## 详细组件分析
 
@@ -242,6 +265,10 @@ Attempt5 --> |否| Fail["配置失败，退出"]
 - [cmake-multi-platform.yml:171-192](file://.github/workflows/cmake-multi-platform.yml#L171-L192)
 - [cmake-multi-platform.yml:354-375](file://.github/workflows/cmake-multi-platform.yml#L354-L375)
 - [cmake-multi-platform.yml:457-477](file://.github/workflows/cmake-multi-platform.yml#L457-L477)
+- [release-binaries.yml:134-151](file://.github/workflows/release-binaries.yml#L134-L151)
+- [release-binaries.yml:171-185](file://.github/workflows/release-binaries.yml#L171-L185)
+- [release-binaries.yml:357-378](file://.github/workflows/release-binaries.yml#L357-L378)
+- [release-binaries.yml:459-479](file://.github/workflows/release-binaries.yml#L459-L479)
 
 **章节来源**
 - [cmake-multi-platform.yml:142-160](file://.github/workflows/cmake-multi-platform.yml#L142-L160)
@@ -252,6 +279,10 @@ Attempt5 --> |否| Fail["配置失败，退出"]
 - [build-macos.yml:40-55](file://.github/workflows/build-macos.yml#L40-L55)
 - [build-windows.yml:40-58](file://.github/workflows/build-windows.yml#L40-L58)
 - [test-coverage.yml:91-105](file://.github/workflows/test-coverage.yml#L91-L105)
+- [release-binaries.yml:134-151](file://.github/workflows/release-binaries.yml#L134-L151)
+- [release-binaries.yml:171-185](file://.github/workflows/release-binaries.yml#L171-L185)
+- [release-binaries.yml:357-378](file://.github/workflows/release-binaries.yml#L357-L378)
+- [release-binaries.yml:459-479](file://.github/workflows/release-binaries.yml#L459-L479)
 
 ### macOS 工具链与 CMake 版本管理
 **更新** macOS 工具链复合动作中明确了 CMake 版本相关的技术细节：
@@ -412,6 +443,115 @@ Cleanup --> [*]
 **章节来源**
 - [publish-wiki.yml:1-110](file://.github/workflows/publish-wiki.yml#L1-L110)
 
+### 二进制分发包发布流水线
+**新增** `release-binaries.yml` 是本次更新的核心新增内容，负责把多平台构建产物打包为可直接使用的分发包：
+
+- **触发条件**：推送 `v*` 标签时自动执行；`workflow_dispatch` 可指定既有 tag，留空则仅上传 artifact 不创建 Release。
+- **桌面三平台矩阵**：`windows-latest`、`ubuntu-latest`、`macos-latest`，均构建 Release 配置。
+- **Android 与 iOS 独立 job**：`dist-android` 在 Ubuntu 上使用 NDK r27d 交叉编译 arm64-v8a 原生库并构建示例 APK；`dist-ios` 在 macOS 上构建全静态 .a 库组并验证 C ABI 导出符号。
+- **分发包组装**：所有平台统一调用 `scripts/pack_binary_dist.ps1 -BuildDir <构建目录> -Zip`，生成 `<Config>-<Triplet>.zip` 与 `dist-manifest.json`。
+- **Linux 系统包**：额外使用 dpkg 与 zstd 打包 deb 与 Arch pkg.tar.zst，版本号来自 tag 去 `v` 前缀，无 tag 时用 `0.0.0`。
+- **发布聚合**：`release` job 依赖 `dist`、`dist-android`、`dist-ios`，下载全部 artifact 后调用 `softprops/action-gh-release@v2` 一次性上传；`note-skipped` job 在未填写 tag 的手动触发时给出说明。
+
+```mermaid
+flowchart TD
+TagPush["推送 v* 标签"] --> DistJobs["dist / dist-android / dist-ios"]
+ManualTrigger["workflow_dispatch"] --> DistJobs
+DistJobs --> Configure["CMake 配置 (带重试)"]
+Configure --> Build["构建 Release"]
+Build --> Pack["pack_binary_dist.ps1 组装"]
+Pack --> Manifest["生成 dist-manifest.json"]
+Manifest --> Zip["压缩 ZIP"]
+Zip --> LinuxPkg["Linux: deb + Arch pkg.tar.zst"]
+LinuxPkg --> Upload["上传 artifact"]
+Upload --> Release["release job 聚合"]
+Release --> GHRelease["创建 GitHub Release"]
+ManualNoTag["手动触发未填 tag"] --> Note["note-skipped 说明"]
+```
+
+**图表来源**
+- [release-binaries.yml:1-564](file://.github/workflows/release-binaries.yml#L1-L564)
+- [pack_binary_dist.ps1:1-128](file://scripts/pack_binary_dist.ps1#L1-L128)
+
+**章节来源**
+- [release-binaries.yml:1-564](file://.github/workflows/release-binaries.yml#L1-L564)
+- [pack_binary_dist.ps1:1-128](file://scripts/pack_binary_dist.ps1#L1-L128)
+
+### 分发包组装脚本
+**新增** `scripts/pack_binary_dist.ps1` 是发布流水线的核心脚本，负责把 CMake 安装树整理为可直接运行的二进制分发包：
+
+- **输入**：必填 `BuildDir`（含 `CMakeCache.txt`），可选 `Config`、`OutDir`、`Triplet`、`Zip`、`IncludeTests`。
+- **安装树重建**：先删除目标目录，再执行 `cmake --install $BuildDir --prefix $OutDir`，确保产物干净。
+- **第三方运行时**：仅当 `BUILD_SHARED_LIBS=ON` 时，从 `bin/<Config>` 复制 DLL/SO/DYLIB，跳过已存在的同名文件。
+- **主程序与配置**：复制 `HsBaSlicer.exe`（Windows）或 `HsBaSlicer`（Unix）、`logcfg.ini`；Debug 配置补入 PDB 调试符号；可选复制 `_test`、`_sample`、`lib_sample*` 可执行文件。
+- **分发清单**：生成 `dist-manifest.json`，记录产品名、生成时间、配置、三元组、是否共享库、第三方运行时数量、额外可执行文件、文件数与总字节数。
+- **可选压缩**：`-Zip` 时生成 `<OutDir>-<Triplet>.zip`，文件名中的非法字符替换为下划线。
+
+```mermaid
+flowchart TD
+Start["pack_binary_dist.ps1"] --> ReadCache["读取 CMakeCache.txt"]
+ReadCache --> Validate["校验 BuildDir / Config / Triplet"]
+Validate --> Clean["清理 OutDir"]
+Clean --> Install["cmake --install --prefix"]
+Install --> SharedLibs{"是否共享库？"}
+SharedLibs --> |是| CopyRT["复制第三方运行时"]
+SharedLibs --> |否| SkipRT["跳过"]
+CopyRT --> MainExe["复制主程序与 logcfg.ini"]
+SkipRT --> MainExe
+MainExe --> DebugSymbols{"Debug 配置？"}
+DebugSymbols --> |是| CopyPDB["复制 PDB"]
+DebugSymbols --> |否| Tests
+CopyPDB --> Tests{"IncludeTests？"}
+Tests --> |是| CopyTests["复制测试可执行文件"]
+Tests --> |否| Manifest
+CopyTests --> Manifest["生成 dist-manifest.json"]
+Manifest --> Zip{"-Zip？"}
+Zip --> |是| Compress["压缩为 ZIP"]
+Zip --> |否| Done["完成"]
+Compress --> Done
+```
+
+**图表来源**
+- [pack_binary_dist.ps1:1-128](file://scripts/pack_binary_dist.ps1#L1-L128)
+
+**章节来源**
+- [pack_binary_dist.ps1:1-128](file://scripts/pack_binary_dist.ps1#L1-L128)
+
+### CMake 安装树改进
+**更新** 根 `CMakeLists.txt` 中的安装规则经过完善，同时服务 `find_package` 消费者与二进制分发包：
+
+- **头文件组织**：公共头按 `include/HsBaSlicer/<模块>` 安装，如 `DllHsBaSlicer`、`LibHsBaSlicer`、`base`、`logger`、`paths`、`convert`、`pipelinetypes`、`support`、`meshmodel`、`2D`、`version`。
+- **协议文件**：`.proto` 源文件安装到 `share/HsBaSlicer/proto`，生成的 `.pb.h` 安装到 `include/HsBaSlicer/proto`，生成的 `.pb.cc` 安装到 `share/HsBaSlicer/proto/cpp`；可选的 C#/Java/Python/PHP 导出文件按 `HSBA_PROTOBUF_OUT` 开关安装。
+- **REST API 服务端**：`HSBA_BUILD_REST_API=ON` 时安装 `HsBaSlicerRestServer` 与 `restapi.ini`（`etc/HsBaSlicer`）。
+- **许可证与三方声明**：`LICENSE.txt` 与 `THIRD-PARTY-NOTICES.txt` 安装到 `share/HsBaSlicer/licenses`，vcpkg port 的 `copyright` 文本按 port 名称归并到 `thirdparty/<port>/copyright`。
+- **库与工具**：`LibHsBaSlicer`、`ModuleHsBaSlicer` 及 `_HSBA_INSTALL_TARGETS` 列表中的目标按 `bin`/`lib` 安装，导出 `HsBaSlicerTargets` 供 `find_package` 消费。
+
+```mermaid
+flowchart TD
+InstallTree["cmake --install 产物"] --> Bin["bin/<Config><br/>HsBaSlicer, HsBaSlicerRestServer, 工具"]
+InstallTree --> Lib["lib/<Config><br/>LibHsBaSlicer, DllHsBaSlicer, ModuleHsBaSlicer"]
+InstallTree --> Include["include/HsBaSlicer/<模块><br/>头文件与 proto 生成代码"]
+InstallTree --> Share["share/HsBaSlicer/<子目录><br/>proto, licenses, thirdparty"]
+InstallTree --> Etc["etc/HsBaSlicer<br/>restapi.ini"]
+Bin --> DistZip["pack_binary_dist.ps1 打包"]
+Lib --> DistZip
+Include --> DistZip
+Share --> DistZip
+Etc --> DistZip
+DistZip --> Manifest["dist-manifest.json"]
+Manifest --> Release["GitHub Release"]
+```
+
+**图表来源**
+- [CMakeLists.txt:619-870](file://CMakeLists.txt#L619-L870)
+- [release-binaries.yml:202-210](file://.github/workflows/release-binaries.yml#L202-L210)
+- [pack_binary_dist.ps1:57-128](file://scripts/pack_binary_dist.ps1#L57-L128)
+
+**章节来源**
+- [CMakeLists.txt:619-870](file://CMakeLists.txt#L619-L870)
+- [release-binaries.yml:202-210](file://.github/workflows/release-binaries.yml#L202-L210)
+- [pack_binary_dist.ps1:57-128](file://scripts/pack_binary_dist.ps1#L57-L128)
+
 ### Android 构建工作流
 **新增** `build-android.yml` 提供完整的 Android 构建环境：
 - 安装 JDK 21、Android SDK、NDK r27d 和必要的构建工具
@@ -481,6 +621,10 @@ Docker["docker-rest-api.yml"] -.-> Matrix
 Wiki["publish-wiki.yml"] --- Repo["仓库 Wiki 仓库"]
 BuildAndroid["build-android.yml"] -.-> Matrix
 BuildIOS["build-ios.yml"] -.-> Matrix
+Release["release-binaries.yml"] --> Pack["pack_binary_dist.ps1"]
+Pack --> InstallTree["CMake 安装树"]
+InstallTree --> DistZip["ZIP 分发包"]
+DistZip --> GHRelease["GitHub Release"]
 ```
 
 - 多平台矩阵是中心节点：它既承担基础构建，又承担 REST API 单元测试与端到端测试，现在还包括 Android 和 iOS 构建。
@@ -490,6 +634,7 @@ BuildIOS["build-ios.yml"] -.-> Matrix
 - Docker 工作流与原生构建互补：前者验证容器化部署，后者验证真实二进制。
 - Wiki 发布与代码构建无运行时依赖，只依赖 `.qoder/repowiki` 内容与 wiki 仓库权限。
 - **新增** Android 和 iOS 专用工作流提供独立的移动平台构建能力。
+- **新增** `release-binaries` 工作流依赖桌面三平台、Android、iOS 构建产物，通过 `pack_binary_dist.ps1` 与 CMake 安装树生成统一格式的分发包，最终汇聚到 GitHub Release。
 
 **图表来源**
 - [cmake-multi-platform.yml:10-564](file://.github/workflows/cmake-multi-platform.yml#L10-L564)
@@ -500,6 +645,8 @@ BuildIOS["build-ios.yml"] -.-> Matrix
 - [publish-wiki.yml:16-110](file://.github/workflows/publish-wiki.yml#L16-L110)
 - [build-android.yml:1-144](file://.github/workflows/build-android.yml#L1-L144)
 - [build-ios.yml:1-140](file://.github/workflows/build-ios.yml#L1-L140)
+- [release-binaries.yml:1-564](file://.github/workflows/release-binaries.yml#L1-L564)
+- [pack_binary_dist.ps1:1-128](file://scripts/pack_binary_dist.ps1#L1-L128)
 
 **章节来源**
 - [cmake-multi-platform.yml:10-564](file://.github/workflows/cmake-multi-platform.yml#L10-L564)
@@ -510,6 +657,8 @@ BuildIOS["build-ios.yml"] -.-> Matrix
 - [publish-wiki.yml:16-110](file://.github/workflows/publish-wiki.yml#L16-L110)
 - [build-android.yml:1-144](file://.github/workflows/build-android.yml#L1-L144)
 - [build-ios.yml:1-140](file://.github/workflows/build-ios.yml#L1-L140)
+- [release-binaries.yml:1-564](file://.github/workflows/release-binaries.yml#L1-L564)
+- [pack_binary_dist.ps1:1-128](file://scripts/pack_binary_dist.ps1#L1-L128)
 
 ## 性能与资源特性
 CI/CD 设计中有几个明显的性能与资源优化点：
@@ -528,8 +677,11 @@ CI/CD 设计中有几个明显的性能与资源优化点：
 | **iOS 构建缓存** | **vcpkg downloads 缓存** | **避免重复下载 iOS 依赖** |
 | **vcpkg 基线固定** | **固定 git 基线** | **确保依赖版本可重现，避免上游变更影响** |
 | **网络重试机制** | **自动重试最多5次** | **优雅处理网络波动，提升构建稳定性** |
+| **分发包增量打包** | **pack_binary_dist.ps1 跳过已存在文件** | **避免重复复制，缩短打包时间** |
+| **GitHub Release 一次性上传** | **release job 聚合全部 artifact** | **减少 Release 创建次数，提升用户体验** |
+| **Linux 系统包体积优化** | **dpkg-shlibdeps 自动解析依赖** | **避免冗余依赖声明，减小包体积** |
 
-**更新** 新增的 vcpkg 基线固定机制确保了依赖版本的可重现性，网络重试机制显著提升了构建稳定性，特别是在网络不稳定的环境下。
+**更新** 新增的 vcpkg 基线固定机制确保了依赖版本的可重现性，网络重试机制显著提升了构建稳定性，特别是在网络不稳定的环境下；`release-binaries` 工作流与 `pack_binary_dist.ps1` 脚本让分发包构建过程更加稳定、可预测。
 
 这些优化共同保证：日常 PR 反馈快，重型构建只在必要路径执行，覆盖率门禁不会因内存不足静默失败，构建过程更加稳定可靠。
 
@@ -544,6 +696,9 @@ CI/CD 设计中有几个明显的性能与资源优化点：
 - [vcpkg-configuration.json:1-21](file://vcpkg-configuration.json#L1-L21)
 - [build-android.yml:73-78](file://.github/workflows/build-android.yml#L73-L78)
 - [build-ios.yml:36-41](file://.github/workflows/build-ios.yml#L36-L41)
+- [release-binaries.yml:121-126](file://.github/workflows/release-binaries.yml#L121-L126)
+- [release-binaries.yml:269-278](file://.github/workflows/release-binaries.yml#L269-L278)
+- [pack_binary_dist.ps1:63-77](file://scripts/pack_binary_dist.ps1#L63-L77)
 
 ## 故障排除指南
 以下是 CI/CD 中最常见的失败模式及排查建议：
@@ -568,8 +723,15 @@ CI/CD 设计中有几个明显的性能与资源优化点：
 | **CMake 配置反复失败** | **网络问题或缓存损坏** | 查看重试日志，确认构建目录是否被正确清理 |
 | **依赖版本不一致** | **vcpkg 基线未生效** | 检查 `vcpkg-configuration.json` 中的基线配置 |
 | **Docker 构建使用错误基线** | **vcpkg_baseline 参数未正确传递** | 检查 workflow_dispatch 输入参数 |
+| **分发包缺少第三方运行时** | **静态三元组仍尝试复制 DLL** | 确认 `BUILD_SHARED_LIBS` 缓存值，静态三元组应跳过该步骤 |
+| **分发包缺少主程序** | **构建目录或配置名不匹配** | 检查 `bin/<Config>` 是否存在 `HsBaSlicer.exe` 或 `HsBaSlicer` |
+| **manifest 文件缺失** | **pack_binary_dist.ps1 提前退出** | 查看脚本输出的 `dist-manifest.json` 生成日志 |
+| **deb 包依赖解析失败** | **shlibs:Depends 未展开** | 检查 `dpkg-shlibdeps` 输出与 `substvars.txt` 展开结果 |
+| **Arch 包大小异常** | **pkg.tar.zst 未正确归档** | 检查 `.PKGINFO` 中 size 字段与实际目录大小 |
+| **GitHub Release 未创建** | **手动触发未填写 tag** | 查看 `note-skipped` job 的说明，重新运行并填写既有 tag |
+| **Release 资产缺失** | **artifact 名称不匹配** | 检查 `PKG_NAME` 环境变量与 `upload-artifact` 的 name 参数 |
 
-**更新** 新增了与 vcpkg 基线固定、网络重试机制相关的故障排除条目，帮助开发者更快定位和解决问题。
+**更新** 新增了与 vcpkg 基线固定、网络重试机制、`release-binaries` 工作流、`pack_binary_dist.ps1` 脚本以及 CMake 安装树相关的故障排除条目，帮助开发者更快定位和解决问题。
 
 **章节来源**
 - [cmake-multi-platform.yml:131-188](file://.github/workflows/cmake-multi-platform.yml#L131-L188)
@@ -583,18 +745,25 @@ CI/CD 设计中有几个明显的性能与资源优化点：
 - [vcpkg-configuration.json:1-21](file://vcpkg-configuration.json#L1-L21)
 - [build-android.yml:41-50](file://.github/workflows/build-android.yml#L41-L50)
 - [build-ios.yml:42-52](file://.github/workflows/build-ios.yml#L42-L52)
+- [release-binaries.yml:202-210](file://.github/workflows/release-binaries.yml#L202-L210)
+- [release-binaries.yml:211-268](file://.github/workflows/release-binaries.yml#L211-L268)
+- [release-binaries.yml:523-564](file://.github/workflows/release-binaries.yml#L523-L564)
+- [pack_binary_dist.ps1:34-50](file://scripts/pack_binary_dist.ps1#L34-L50)
+- [pack_binary_dist.ps1:63-128](file://scripts/pack_binary_dist.ps1#L63-L128)
 
 ## 结论
-该项目的 CI/CD 体系以 CMake 与 vcpkg 为中心，通过 GitHub Actions 把工作流拆分为多平台构建、覆盖率门禁、WebUI 控制台、Docker 镜像与 Wiki 发布五个清晰职责。其设计优点在于：
-- 分层验证：基础构建、单元测试、REST API 单元测试、端到端测试、覆盖率、容器镜像各自有明确入口。
+该项目的 CI/CD 体系以 CMake 与 vcpkg 为中心，通过 GitHub Actions 把工作流拆分为多平台构建、覆盖率门禁、WebUI 控制台、Docker 镜像、Wiki 发布与二进制分发包发布六个清晰职责。其设计优点在于：
+- 分层验证：基础构建、单元测试、REST API 单元测试、端到端测试、覆盖率、容器镜像、分发包各自有明确入口。
 - 平台差异化：Linux 承担 REST API 端到端验证，macOS 保持默认配置，Windows 关闭协程选项。
 - 资源可控：覆盖率门禁限制并发，Docker 构建仅手动触发，WebUI 测试独立于 C++。
-- 可观测性强：覆盖率摘要写入 Job Summary，Docker 冒烟输出容器日志，Wiki 发布给出变更清单。
+- 可观测性强：覆盖率摘要写入 Job Summary，Docker 冒烟输出容器日志，Wiki 发布给出变更清单，分发包生成 manifest 与总字节数。
 
-**更新** 随着 vcpkg 基线固定机制和网络重试机制的引入，构建系统变得更加稳定和可重现：
+**更新** 随着 `release-binaries` 工作流、`pack_binary_dist.ps1` 脚本与 CMake 安装树的完善，构建系统变得更加稳定和可重现：
 - **依赖可重现**：vcpkg 基线固定确保依赖版本一致，避免上游变更影响构建
 - **构建稳定性**：网络重试机制优雅处理连接失败，显著提升构建成功率
 - **版本管理**：Docker 工作流支持运行时覆盖 vcpkg 基线，提供灵活的版本控制
 - **跨平台一致性**：所有平台都采用相同的重试策略，确保构建行为一致
+- **发布自动化**：推送 `v*` 标签时自动构建三平台桌面、Android、iOS 产物并创建 GitHub Release
+- **安装体验统一**：CMake 安装树同时服务 `find_package` 消费者与二进制分发包，使开发者与终端用户获得一致体验
 
-未来若继续增强 CI/CD，应优先遵循现有范式：新增端点或流水线能力时，先在 CMake 层暴露选项，再在 Linux 矩阵中启用 REST API 测试，最后补充覆盖率与 Docker 冒烟，避免把重型逻辑塞进默认 PR 路径。同时可以利用现有的 CMake 预设系统、vcpkg 基线固定机制和网络重试机制来简化和标准化新的构建配置，确保构建的稳定性和可重现性。
+未来若继续增强 CI/CD，应优先遵循现有范式：新增端点或流水线能力时，先在 CMake 层暴露选项，再在 Linux 矩阵中启用 REST API 测试，最后补充覆盖率与 Docker 冒烟，避免把重型逻辑塞进默认 PR 路径。同时可以利用现有的 CMake 预设系统、vcpkg 基线固定机制、网络重试机制与 `release-binaries` 工作流来简化和标准化新的构建配置，确保构建的稳定性和可重现性。
