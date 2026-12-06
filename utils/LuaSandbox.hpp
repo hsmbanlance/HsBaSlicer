@@ -77,8 +77,8 @@ enum LuaPolicyFlags : int
  */
 enum class LuaTrust : int
 {
-    Trusted = 0,   ///< Written by the host itself (preset script, sample, test, embedding application).
-    Untrusted = 1, ///< Text or path that arrived from outside the process.
+    Trusted = 0,    ///< Written by the host itself (preset script, sample, test, embedding application).
+    Untrusted = 1,  ///< Text or path that arrived from outside the process.
 };
 
 /** @brief Absolute registry keys holding the per-state sandbox stamp (integer slots, as in lua_pipeline).
@@ -86,7 +86,7 @@ enum class LuaTrust : int
  * They are only reachable from a script through debug.getregistry(), and debug is exactly what the STD
  * bit removes, so an untrusted script cannot rewrite its own confinement.
  */
-constexpr int LUA_REG_TRUST = 900001;       ///< integer: LuaTrust of this state
+constexpr int LUA_REG_TRUST = 900001;             ///< integer: LuaTrust of this state
 constexpr int LUA_REG_FLAGS = LUA_REG_TRUST + 1;  ///< integer: policy flags that apply to this state
 constexpr int LUA_REG_SCOPE = LUA_REG_TRUST + 2;  ///< table: allowed directories (array of strings)
 
@@ -155,11 +155,17 @@ inline std::string LuaUniformSeparators(std::string_view text)
  * Every script path in this project is UTF-8, and on Windows constructing std::filesystem::path from a
  * UTF-8 std::string re-parses it through the ANSI code page, which would both mangle non-ASCII names and
  * make two distinct paths compare equal. utf8_to_path/path_to_utf8 keep the comparison in Unicode.
+ *
+ * Backslash is uniformed to '/' *before* resolution on every platform, not only folded afterwards: a
+ * request can carry a Windows spelling of a path ("preset\\..\\escape.lua") into a POSIX server, and an
+ * unresolved backslash would make that name a single file inside the root and flip the containment
+ * verdict between platforms. A caller cannot fabricate trust this way - a host file whose real name
+ * contained a backslash would only lose its preset match by this normalization, never gain one.
  */
 inline std::string LuaCanonForCompare(std::string_view path)
 {
     std::error_code ec;
-    const std::filesystem::path p = utf8_to_path(std::string(path));
+    const std::filesystem::path p = utf8_to_path(LuaUniformSeparators(path));
     auto r = std::filesystem::canonical(p, ec);
     if (ec)
     {
@@ -205,8 +211,7 @@ inline std::vector<std::string> LuaSplitDirs(std::string_view list)
         const size_t pos = rest.find_first_of(";:");
         // A drive letter would be split here, so re-join a single-letter field followed by a bare
         // separator: "D:\LuaScripts" must survive as one entry.
-        if (pos != std::string_view::npos && pos == 1 && rest.size() > 2 &&
-            (rest[2] == '\\' || rest[2] == '/'))
+        if (pos != std::string_view::npos && pos == 1 && rest.size() > 2 && (rest[2] == '\\' || rest[2] == '/'))
         {
             const size_t next = rest.find_first_of(";:", 2);
             const std::string_view item = rest.substr(0, next == std::string_view::npos ? rest.size() : next);
@@ -369,7 +374,8 @@ inline int ParseLuaPolicyName(std::string_view name)
     {
         return HSBA_LUA_R_STRICT;
     }
-    if (!lower.empty() && std::all_of(lower.begin(), lower.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; }))
+    if (!lower.empty() && std::all_of(lower.begin(), lower.end(),
+                                      [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; }))
     {
         return std::atoi(lower.c_str());
     }
@@ -552,11 +558,8 @@ inline void OpenStdLibs(lua_State* L, LuaTrust trust)
             lua_CFunction opener;
         };
         static const LibEntry kept[] = {
-            {"_G", luaopen_base},
-            {"coroutine", luaopen_coroutine},
-            {"table", luaopen_table},
-            {"string", luaopen_string},
-            {"math", luaopen_math},
+            {"_G", luaopen_base},       {"coroutine", luaopen_coroutine}, {"table", luaopen_table},
+            {"string", luaopen_string}, {"math", luaopen_math},
 #if LUA_VERSION_NUM >= 503
             {"utf8", luaopen_utf8},
 #endif
