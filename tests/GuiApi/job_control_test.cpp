@@ -389,6 +389,17 @@ BOOST_AUTO_TEST_CASE(completion_callback_runs_on_the_job_thread)
     BOOST_REQUIRE(job != nullptr);
     BOOST_CHECK_EQUAL(HsBaWaitJob(job, kJobTimeoutMs), 1);
 
+    // The completion callback is deliberately fired *after* the final state is published (RunJob
+    // stores the state and notifies the waiters before it calls on_done), so HsBaWaitJob returning
+    // does not itself mean the callback has run. Wait for it to land before asserting; the bound
+    // keeps a genuinely missing callback a failure rather than a hang. OnJobDone sets called last,
+    // so observing it true guarantees the state and thread values below are already published.
+    const auto callback_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!record.called.load() && std::chrono::steady_clock::now() < callback_deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
     // The completion callback fires after the final state was published, and never on the
     // thread that submitted, which is what a GUI relies on to marshal into its own loop.
     BOOST_CHECK(record.called.load());
