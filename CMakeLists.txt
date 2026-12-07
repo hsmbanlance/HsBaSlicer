@@ -14,15 +14,28 @@ if(MSVC)
   add_compile_options("$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
 endif()
 
+#add Debug suffix
+set(CMAKE_DEBUG_POSTFIX "d")  
+set_target_properties(${TARGET_NAME} PROPERTIES DEBUG_POSTFIX "d") 
+
+project("HsBaSlicer" VERSION 1.0.0)
+
+# C/C++ standard selection must be done AFTER project() so that:
+#   1. Cross-compilation toolchain files (e.g. Android NDK) loaded during project()
+#      cannot silently override CMAKE_CXX_STANDARD via cache variables.
+#   2. CMAKE_C_COMPILER_ID / CMAKE_C_COMPILER_VERSION are available for C23 detection.
+# check_cxx_source_compiles() uses CMAKE_CXX_STANDARD to emit -std=c++20 in try-compile,
+# so it must be visible before the feature checks below.
 if(CMAKE_VERSION VERSION_GREATER 3.12)
   set(CMAKE_CXX_STANDARD 20)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
   # Prefer C11 for C sources so features like _Generic are available when supported
   # if able use C23
   if(CMAKE_VERSION VERSION_GREATER 3.23)
-    if(CMAKE_C_COMPILER_ID STREQUAL "GNU" 
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU"
       AND CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 13)
         set(CMAKE_C_STANDARD 23)
-    elseif(CMAKE_C_COMPILER_ID MATCHES "Clang" 
+    elseif(CMAKE_C_COMPILER_ID MATCHES "Clang"
        AND CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 16)
       set(CMAKE_C_STANDARD 23)
     elseif(CMAKE_C_COMPILER_ID STREQUAL "MSVC"
@@ -36,12 +49,6 @@ if(CMAKE_VERSION VERSION_GREATER 3.12)
   endif()
   set(CMAKE_C_STANDARD_REQUIRED ON)
 endif()
-
-#add Debug suffix
-set(CMAKE_DEBUG_POSTFIX "d")  
-set_target_properties(${TARGET_NAME} PROPERTIES DEBUG_POSTFIX "d") 
-
-project("HsBaSlicer" VERSION 1.0.0)
 
 # 禁用 CMake 用户/系统包注册表：历史 spike 构建（export(PACKAGE)）会把过期路径
 # （如 out/spike/occtcfg3 的 OpenCASCADE）注入 find_package，污染正常配置。
