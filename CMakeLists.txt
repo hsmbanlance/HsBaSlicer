@@ -20,12 +20,9 @@ set_target_properties(${TARGET_NAME} PROPERTIES DEBUG_POSTFIX "d")
 
 project("HsBaSlicer" VERSION 1.0.0)
 
-# C/C++ standard selection must be done AFTER project() so that:
-#   1. Cross-compilation toolchain files (e.g. Android NDK) loaded during project()
-#      cannot silently override CMAKE_CXX_STANDARD via cache variables.
-#   2. CMAKE_C_COMPILER_ID / CMAKE_C_COMPILER_VERSION are available for C23 detection.
-# check_cxx_source_compiles() uses CMAKE_CXX_STANDARD to emit -std=c++20 in try-compile,
-# so it must be visible before the feature checks below.
+# Standard selection after project() so CMAKE_C_COMPILER_ID/_VERSION are known
+# for the C23 probe below (they are empty before project()). The Android C++20
+# feature-check fix lives in static_check/feature_check.cmake.
 if(CMAKE_VERSION VERSION_GREATER 3.12)
   set(CMAKE_CXX_STANDARD 20)
   set(CMAKE_CXX_STANDARD_REQUIRED ON)

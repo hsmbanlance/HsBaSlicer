@@ -11,33 +11,23 @@ int main(void){ return CHK(1); }
 " ${result})
 endfunction()
 
-# Force the language standard explicitly inside C++ feature probes.
-# Cross-compilation toolchains (e.g. Android NDK r27d) re-inject an explicit
-# -std= flag into CMAKE_CXX_FLAGS_INIT when their toolchain file is reloaded by
-# the whole-project try_compile used by check_cxx_source_compiles. That silently
-# downgrades the standard (to C++17 on NDK) regardless of CMAKE_CXX_STANDARD.
-# Appending the flag via CMAKE_REQUIRED_FLAGS places it last on the compile
-# command line, so it wins over the toolchain's -std= under last-flag-wins.
-# std_arg selects the standard token (default 20; use 2b for C++23 probes).
+# C++ feature probe: run check_cxx_source_compiles at a chosen standard (default
+# 20) with CMake >= 4.5's std-module scan disabled. That scan (clang-scan-deps
+# building the synthetic cmake_cxx_std BMI) fails under cross toolchains such as
+# the Android NDK, making every probe report "Failed" despite full C++20 support.
 function(hsba_check_cxx_std_compiles source result)
-  set(_std "20")
   if(ARGC GREATER 2)
     set(_std "${ARGV2}")
+  else()
+    set(_std 20)
   endif()
-  set(_saved "${CMAKE_REQUIRED_FLAGS}")
-  set(_flag "")
-  if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
-    if(_std STREQUAL "2b")
-      set(_flag "/std:c++latest")
-    else()
-      set(_flag "/std:c++${_std}")
-    endif()
-  elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU|AppleClang")
-    set(_flag "-std=c++${_std}")
-  endif()
-  set(CMAKE_REQUIRED_FLAGS "${_saved} ${_flag}")
+  set(_std_saved "${CMAKE_CXX_STANDARD}")
+  set(_scan_saved "${CMAKE_CXX_SCAN_FOR_MODULES}")
+  set(CMAKE_CXX_STANDARD "${_std}")
+  set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
   check_cxx_source_compiles("${source}" ${result})
-  set(CMAKE_REQUIRED_FLAGS "${_saved}")
+  set(CMAKE_CXX_STANDARD "${_std_saved}")
+  set(CMAKE_CXX_SCAN_FOR_MODULES "${_scan_saved}")
 endfunction()
 
 # C++ feature checks
@@ -118,7 +108,7 @@ function(check_cxx_feature_explicit_this result)
   hsba_check_cxx_std_compiles(
 "struct S { void foo(this S& self, int) {} };
 int main(){ S s; s.foo(1); return 0; }
-" ${result} "2b")
+" ${result} "23")
 endfunction()
 
 # C++20 modules support check
