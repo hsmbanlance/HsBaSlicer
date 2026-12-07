@@ -47,6 +47,17 @@ if(CMAKE_VERSION VERSION_GREATER 3.12)
   set(CMAKE_C_STANDARD_REQUIRED ON)
 endif()
 
+# CMake >= 4.5 turns std-module dependency scanning on by default for toolchains
+# that advertise module support, injecting an "import std;" synth target into
+# every C++20 target at build time. Under the Android NDK that synth resolves
+# host libstdc++ headers (/usr/include/c++/15/bits/std.cc) which are absent
+# from the sysroot, so plain targets like HsBaSlicerProto fail ninja scanning.
+# The project never uses "import std;", so disable scanning when cross-building
+# (native/desktop module builds keep their current behavior).
+if(CMAKE_CROSSCOMPILING)
+  set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+endif()
+
 # 禁用 CMake 用户/系统包注册表：历史 spike 构建（export(PACKAGE)）会把过期路径
 # （如 out/spike/occtcfg3 的 OpenCASCADE）注入 find_package，污染正常配置。
 # 依赖统一由 vcpkg 工具链与显式 *_DIR 提供，不依赖机器级注册表状态。
@@ -126,7 +137,15 @@ endif()
 # C++20 modules support (optional)
 option(HSBA_SLICER_MODULE "Build ModuleHsBaSlicer C++20 module wrapper" ON)
 check_cxx_modules_support(HAS_CXX_MODULES)
-if(HSBA_SLICER_MODULE AND HAS_CXX_MODULES)
+if(HSBA_SLICER_MODULE AND CMAKE_CROSSCOMPILING)
+  # Std-module scanning is disabled globally when cross-compiling (see above),
+  # which also stops CMake from wiring named-module BMIs into importers; the
+  # wrapper and lib_sample_module ("import hsba.slicer;") could not be built.
+  # NDK clang module BMI chains are untested here anyway; mobile consumers use
+  # the LibHsBaSlicer header API or the DllHsBaSlicer C ABI.
+  message(STATUS "Cross-compiling: C++20 module scan disabled; HSBA_SLICER_MODULE disabled.")
+  set(HSBA_SLICER_MODULE OFF)
+elseif(HSBA_SLICER_MODULE AND HAS_CXX_MODULES)
   # The wrapper's exported interface reaches internal-linkage names declared by
   # its global module fragment headers (Eigen's `const int Dynamic`, libstdc++
   # internals) plus pipeline_types.h's `static inline` defaults. Toolchains that
