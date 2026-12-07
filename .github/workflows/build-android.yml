@@ -63,6 +63,9 @@ jobs:
         run: |
           echo "VCPKG_ROOT=${{ github.workspace }}/vcpkg" >> $GITHUB_ENV
           echo "ANDROID_NDK=$ANDROID_NDK" >> $GITHUB_ENV
+          # vcpkg's scripts/toolchains/android.cmake locates the NDK via ANDROID_NDK_HOME
+          # (not ANDROID_NDK); export it so detect_compiler and port builds use this r27d.
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK" >> $GITHUB_ENV
           echo "VCPKG_FEATURE_FLAGS=versions" >> $GITHUB_ENV
 
       - name: Set up vcpkg binary cache backend

@@ -331,7 +331,11 @@ jobs:
           cd $HOME/android-sdk
           wget https://dl.google.com/android/repository/android-ndk-r27d-linux.zip -O ndk.zip
           unzip -q ndk.zip -d ndk
-          echo "ANDROID_NDK=$HOME/android-sdk/ndk/$(ls $HOME/android-sdk/ndk | tail -n1)" >> $GITHUB_ENV
+          ANDROID_NDK_PATH="$HOME/android-sdk/ndk/$(ls $HOME/android-sdk/ndk | tail -n1)"
+          echo "ANDROID_NDK=$ANDROID_NDK_PATH" >> $GITHUB_ENV
+          # vcpkg's scripts/toolchains/android.cmake locates the NDK via ANDROID_NDK_HOME
+          # (not ANDROID_NDK); export it so detect_compiler and port builds use this r27d.
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_PATH" >> $GITHUB_ENV
 
       - name: Bootstrap vcpkg
         shell: bash
