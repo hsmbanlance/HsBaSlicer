@@ -392,6 +392,14 @@ jobs:
           pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/pack_binary_dist.ps1 -BuildDir build-android -Zip
           Move-Item -Path "build-android/dist/Release-*.zip" -Destination "$env:PKG_NAME.zip"
 
+      # Gradle 8.7 / AGP 8.3.2 only run on Java <=21; the ubuntu runner's
+      # default JDK drifted to 25 (class file major 69) and breaks APK builds.
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
       - name: Build example APK
         shell: bash
         run: |
