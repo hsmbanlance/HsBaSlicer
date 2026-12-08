@@ -13,6 +13,7 @@
 #include <string>
 
 #include "utils/LuaNewObject.hpp"
+#include "utils/LuaSandbox.hpp"
 #include <lua.hpp>
 
 #include "base/error.hpp"
@@ -129,7 +130,7 @@ std::string PointsPath::ToString(std::string_view script, const std::function<vo
     {
         throw RuntimeError("Lua init failed");
     }
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}, script));
     if (lua_reg)
     {
         lua_reg(L.get());
@@ -252,7 +253,9 @@ std::string PointsPath::ToString(std::string_view /*script*/, std::string_view f
     {
         throw RuntimeError("Lua init failed");
     }
-    luaL_openlibs(L.get());
+    // This overload ignores its script text and only calls funcName, so there is no host source to attribute
+    // the environment to and a confined process keeps it confined.
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}));
     if (lua_reg)
     {
         lua_reg(L.get());
@@ -356,6 +359,7 @@ void PointsPath::Save(const std::filesystem::path& path, std::string_view script
 std::string PointsPath::ToString(const std::filesystem::path& script_file, const std::string_view funcName,
                                  const std::function<void(lua_State*)>& lua_reg) const
 {
+    const LuaPresetScope preset_scope(IsLuaPresetScript(script_file.string()));
     std::ifstream const ifs(script_file, std::ios::binary);
     if (!ifs)
     {

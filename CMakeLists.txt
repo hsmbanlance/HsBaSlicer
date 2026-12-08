@@ -14,15 +14,25 @@ if(MSVC)
   add_compile_options("$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
 endif()
 
+#add Debug suffix
+set(CMAKE_DEBUG_POSTFIX "d")  
+set_target_properties(${TARGET_NAME} PROPERTIES DEBUG_POSTFIX "d") 
+
+project("HsBaSlicer" VERSION 1.0.0)
+
+# Standard selection after project() so CMAKE_C_COMPILER_ID/_VERSION are known
+# for the C23 probe below (they are empty before project()). The Android C++20
+# feature-check fix lives in static_check/feature_check.cmake.
 if(CMAKE_VERSION VERSION_GREATER 3.12)
   set(CMAKE_CXX_STANDARD 20)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
   # Prefer C11 for C sources so features like _Generic are available when supported
   # if able use C23
   if(CMAKE_VERSION VERSION_GREATER 3.23)
-    if(CMAKE_C_COMPILER_ID STREQUAL "GNU" 
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU"
       AND CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 13)
         set(CMAKE_C_STANDARD 23)
-    elseif(CMAKE_C_COMPILER_ID MATCHES "Clang" 
+    elseif(CMAKE_C_COMPILER_ID MATCHES "Clang"
        AND CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 16)
       set(CMAKE_C_STANDARD 23)
     elseif(CMAKE_C_COMPILER_ID STREQUAL "MSVC"
@@ -37,11 +47,22 @@ if(CMAKE_VERSION VERSION_GREATER 3.12)
   set(CMAKE_C_STANDARD_REQUIRED ON)
 endif()
 
-#add Debug suffix
-set(CMAKE_DEBUG_POSTFIX "d")  
-set_target_properties(${TARGET_NAME} PROPERTIES DEBUG_POSTFIX "d") 
+# CMake >= 4.5 turns std-module dependency scanning on by default for toolchains
+# that advertise module support, injecting an "import std;" synth target into
+# every C++20 target at build time. Under the Android NDK that synth resolves
+# host libstdc++ headers (/usr/include/c++/15/bits/std.cc) which are absent
+# from the sysroot, so plain targets like HsBaSlicerProto fail ninja scanning.
+# The project never uses "import std;", so disable scanning when cross-building
+# (native/desktop module builds keep their current behavior).
+if(CMAKE_CROSSCOMPILING)
+  set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+endif()
 
-project("HsBaSlicer" VERSION 1.0.0)
+# 禁用 CMake 用户/系统包注册表：历史 spike 构建（export(PACKAGE)）会把过期路径
+# （如 out/spike/occtcfg3 的 OpenCASCADE）注入 find_package，污染正常配置。
+# 依赖统一由 vcpkg 工具链与显式 *_DIR 提供，不依赖机器级注册表状态。
+set(CMAKE_FIND_USE_PACKAGE_REGISTRY OFF)
+set(CMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY OFF)
 
 include_directories(${CMAKE_SOURCE_DIR})
 
@@ -116,7 +137,15 @@ endif()
 # C++20 modules support (optional)
 option(HSBA_SLICER_MODULE "Build ModuleHsBaSlicer C++20 module wrapper" ON)
 check_cxx_modules_support(HAS_CXX_MODULES)
-if(HSBA_SLICER_MODULE AND HAS_CXX_MODULES)
+if(HSBA_SLICER_MODULE AND CMAKE_CROSSCOMPILING)
+  # Std-module scanning is disabled globally when cross-compiling (see above),
+  # which also stops CMake from wiring named-module BMIs into importers; the
+  # wrapper and lib_sample_module ("import hsba.slicer;") could not be built.
+  # NDK clang module BMI chains are untested here anyway; mobile consumers use
+  # the LibHsBaSlicer header API or the DllHsBaSlicer C ABI.
+  message(STATUS "Cross-compiling: C++20 module scan disabled; HSBA_SLICER_MODULE disabled.")
+  set(HSBA_SLICER_MODULE OFF)
+elseif(HSBA_SLICER_MODULE AND HAS_CXX_MODULES)
   # The wrapper's exported interface reaches internal-linkage names declared by
   # its global module fragment headers (Eigen's `const int Dynamic`, libstdc++
   # internals) plus pipeline_types.h's `static inline` defaults. Toolchains that
@@ -213,6 +242,33 @@ if(HSBA_BUILD_REST_API)
       "the existing list) so cpp-httplib gets installed.")
   endif()
   message(STATUS "RESTful API server enabled (HsBaSlicerRestServer).")
+endif()
+
+# Text CSG is a full Tcl interpreter (OCCT DRAW) fed by whatever script a caller hands it. A server
+# that answers requests from the network must not carry one: a single posted script can end the
+# process, and a service has no business being taken down by a request body. A standalone build keeps
+# the feature, because there the script comes from the operator's own machine and a crash costs one
+# desktop session. AUTO answers both cases at once, following the HSBA_COPL pattern; naming ON or OFF
+# decides it regardless of what else is configured. The resolution stays here rather than in cadmodel
+# so a re-configure of an old tree follows the current options instead of a cached yes.
+#
+# cadmodel/CMakeLists.txt is the reader: when the resolved value is off, USE_OCCT_DRAW stays
+# undefined even if the package provides DRAW, and HSBA_TEXT_CSG_DISABLED is defined instead - that
+# is what masks the feature in every layer above the CAD kernel (the Lua binding raises a catchable
+# error, the C ABI probe answers 0, the tests assert the degradation). The dependency itself is the
+# "text-csg" vcpkg manifest feature; a deployment build can drop that too
+# (VCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON plus an explicit feature list) so Tcl is not even built.
+set(HSBA_ENABLE_TEXT_CSG "AUTO" CACHE STRING
+    "Compile the OCCT DRAW based text CSG bridge, an in-process Tcl interpreter (AUTO/ON/OFF)")
+set_property(CACHE HSBA_ENABLE_TEXT_CSG PROPERTY STRINGS AUTO ON OFF)
+if(HSBA_ENABLE_TEXT_CSG STREQUAL "AUTO")
+  if(HSBA_BUILD_REST_API)
+    set(HSBA_ENABLE_TEXT_CSG OFF)
+    message(STATUS "Text CSG bridge left out because the REST server is built "
+                   "(HSBA_ENABLE_TEXT_CSG=AUTO); pass -DHSBA_ENABLE_TEXT_CSG=ON to keep it.")
+  else()
+    set(HSBA_ENABLE_TEXT_CSG ON)
+  endif()
 endif()
 
 # Copyleft kernels (CGAL, OpenCascade) are only installed by the vcpkg "copyleft"
@@ -338,6 +394,21 @@ if(NOT IOS AND NOT HSBA_GAME_CONSOLE AND HSBA_COPL)
 endif()
 add_compile_definitions(USE_IGL)
 message("Use igl as mesh kernel.")
+
+# glTF colour source (cgltf, MIT, no dependencies): a declared manifest dependency, but probed
+# quietly because the coating pipeline is the only consumer and a build without it simply keeps
+# the .obj/.ply colour formats instead of failing to configure. The port installs headers only and
+# ships no config package, so the include directory is probed directly.
+find_path(CGLTF_INCLUDE_DIRS "cgltf.h")
+include(FindPackageHandleStandardArgs)
+find_package_handle_standard_args(cgltf REQUIRED_VARS CGLTF_INCLUDE_DIRS)
+mark_as_advanced(CGLTF_INCLUDE_DIRS)
+if(cgltf_FOUND)
+  add_compile_definitions(USE_GLTF)
+  message("Use cgltf as glTF colour source reader.")
+else()
+  message("cgltf not found: .glb/.gltf colour sources are not available in this build.")
+endif()
 
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
   add_compile_definitions(DISABLE_BOOLEAN_OPERATIONS)
@@ -524,6 +595,9 @@ if(HSBA_SLICER_BUILD_SAMPLES)
   add_subdirectory("samples/TDP")
   add_subdirectory("samples/WAAM")
   add_subdirectory("samples/Custom")
+  add_subdirectory("samples/Machine")
+  add_subdirectory("samples/Coating")
+  add_subdirectory("samples/CsgModel")
   add_subdirectory("samples/LibHsBaSlicer")
 endif()
 
@@ -555,6 +629,46 @@ if(NOT ANDROID AND NOT IOS AND NOT HSBA_GAME_CONSOLE)
   if(HSBA_COPL)
     list(APPEND _HSBA_INSTALL_TARGETS HsBaSlicerCADModel)
   endif()
+endif()
+
+# 安装后消费者的头文件搜索接口：伞形目标的公开头全部安装于 include/HsBaSlicer 下，
+# 消费者按仓库根相对路径 include（"pipelinetypes/..."、"fdm_pipeline.h" 等）。
+# install(TARGETS) 在调用时快照导出属性，故必须设置在其之前。
+target_include_directories(LibHsBaSlicer INTERFACE $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/HsBaSlicer>)
+target_include_directories(DllHsBaSlicer INTERFACE $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/HsBaSlicer>)
+
+# 开源合规：本体协议 + vcpkg 三方库协议（copyright 文件，随当前三元组目录），
+# find_package 安装树与二进制分发包（dist 脚本调 cmake --install）均随行携带。
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE.txt
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/licenses
+)
+# 第三方许可索引（version 模块配置时生成，含 boost 等 port 未携带文本的 SPDX/主页）
+if(EXISTS "${CMAKE_BINARY_DIR}/version/THIRD-PARTY-NOTICES.txt")
+    install(FILES ${CMAKE_BINARY_DIR}/version/THIRD-PARTY-NOTICES.txt
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/licenses
+    )
+endif()
+set(_hsba_vcpkg_share "${CMAKE_BINARY_DIR}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}/share")
+if(EXISTS "${_hsba_vcpkg_share}")
+    # 仅拷各 port 顶层 copyright 文本；boost-* 拆分 port 同为 BSL-1.0 定制协议，
+    # 合并到单个 thirdparty/boost 目录，不生成成批 boost-XXX 文件夹。
+    install(CODE "
+set(_src \"${_hsba_vcpkg_share}\")
+set(_dst \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/HsBaSlicer/licenses/thirdparty\")
+file(GLOB _hsba_ports LIST_DIRECTORIES true \"\${_src}/*\")
+foreach(_p IN LISTS _hsba_ports)
+    if(IS_DIRECTORY \"\${_p}\" AND EXISTS \"\${_p}/copyright\")
+        get_filename_component(_n \"\${_p}\" NAME)
+        if(_n MATCHES \"^boost\")
+            set(_n boost)
+        endif()
+        set(_dir \"\${_dst}/\${_n}\")
+        if(NOT EXISTS \"\${_dir}/copyright\")
+            file(COPY \"\${_p}/copyright\" DESTINATION \"\${_dir}\")
+        endif()
+    endif()
+endforeach()
+")
 endif()
 
 # LibHsBaSlicer
@@ -606,11 +720,15 @@ install(FILES
     DllHsBaSlicer/waam_pipeline.h
     DllHsBaSlicer/file_transfer_pipeline.h
     DllHsBaSlicer/custom_pipeline.h
+    DllHsBaSlicer/machine_pipeline.h
+    DllHsBaSlicer/coating_pipeline.h
     DllHsBaSlicer/param_store_pipeline.h
+    DllHsBaSlicer/config_json_pipeline.h
     DllHsBaSlicer/pipeline_convert.h
     DllHsBaSlicer/initialize.h
     DllHsBaSlicer/model_preprocess.h
     DllHsBaSlicer/lua_register.h
+    DllHsBaSlicer/lua_policy.h
     DllHsBaSlicer/event_source_register.h
     DllHsBaSlicer/version_info.h
     DllHsBaSlicer/progress_stage.h
@@ -631,6 +749,8 @@ install(FILES
     fileoperator/param_convert.hpp
     fileoperator/param_schema.hpp
     fileoperator/param_store.hpp
+    # param_schema/param_store 的传递依赖（SQL 适配器抽象层）
+    fileoperator/sql_adapter.hpp
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/HsBaSlicer/fileoperator
 )
 
@@ -638,6 +758,14 @@ install(FILES
 install(FILES
     base/IModel.hpp
     base/singleton.hpp
+    # 传递闭包：any_object（ParamStore/反射）、error（异常类型）、
+    # contracts/concepts/delegate/InplaceVector 被上面已安装头直接/间接 include
+    base/any_object.hpp
+    base/contracts.hpp
+    base/concepts.hpp
+    base/delegate.hpp
+    base/error.hpp
+    base/InplaceVector.hpp
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/HsBaSlicer/base
 )
 
@@ -666,6 +794,17 @@ install(FILES
     LibHsBaSlicer/Path/sls_export.hpp
     LibHsBaSlicer/Floor/sla_floor.hpp
     LibHsBaSlicer/ParamStore/param_store_ops.hpp
+    LibHsBaSlicer/Pipeline/kernel_types.hpp
+    LibHsBaSlicer/Pipeline/fdm_pipeline.hpp
+    LibHsBaSlicer/Pipeline/sla_pipeline.hpp
+    LibHsBaSlicer/Pipeline/sls_pipeline.hpp
+    LibHsBaSlicer/Pipeline/slm_pipeline.hpp
+    LibHsBaSlicer/Pipeline/lom_pipeline.hpp
+    LibHsBaSlicer/Pipeline/tdp_pipeline.hpp
+    LibHsBaSlicer/Pipeline/waam_pipeline.hpp
+    LibHsBaSlicer/Pipeline/custom_pipeline.hpp
+    LibHsBaSlicer/Pipeline/machine_pipeline.hpp
+    LibHsBaSlicer/Pipeline/coating_pipeline.hpp
     LibHsBaSlicer/Extends/lua_pipeline.hpp
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/HsBaSlicer/LibHsBaSlicer
 )
@@ -691,6 +830,9 @@ install(FILES
 install(FILES
     paths/IPath.hpp
     paths/pointspath.hpp
+    # LibHsBaSlicer/path_generator.hpp 的传递依赖
+    paths/gcodepath.hpp
+    paths/layerspath.hpp
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/HsBaSlicer/paths
 )
 
@@ -701,22 +843,34 @@ install(FILES
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/HsBaSlicer/convert
 )
 
-# proto 生成的头文件
+# ---------------------------------------------------------------------------
+# proto：协议源文件 + protobuf 生成代码
+# 不依赖 HSBA_PROTOBUF_OUT：协议定义与 C++ 生成代码随库始终导出，
+# 便于消费者按 ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/proto 下的 .proto
+# 重新生成其它语言代码或对齐 protobuf 版本重新编译。
+# ---------------------------------------------------------------------------
+
+# .proto 协议源文件（权威协议定义）
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/proto/
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/proto
+    FILES_MATCHING PATTERN "*.proto"
+)
+
+# proto 生成的 C++ 头文件（编译期使用，与 HsBaSlicerProto 的 INSTALL_INTERFACE 对齐）
 install(DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/proto/
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/HsBaSlicer/proto
     FILES_MATCHING PATTERN "*.pb.h"
 )
 
-# proto 多语言导出文件
+# proto 生成的 C++ 源文件（源码级集成/重新编译用）
+install(DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/proto/
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/proto/cpp
+    FILES_MATCHING PATTERN "*.pb.cc"
+)
+
+# proto 其它语言导出文件（仅 HSBA_PROTOBUF_OUT 开启时生成；
+# cpp 目录与上面的原生生成代码同源，不再重复安装）
 if(HSBA_PROTOBUF_OUT)
-    install(DIRECTORY ${HSBA_PROTO_OUT_DIRECTORY}/protobuf/
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/proto
-    )
-    if(HSBA_PROTO_OUT_CPP)
-        install(DIRECTORY ${HSBA_PROTO_OUT_DIRECTORY}/cpp/
-            DESTINATION ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/proto/cpp
-        )
-    endif()
     if(HSBA_PROTO_OUT_CSHARP)
         install(DIRECTORY ${HSBA_PROTO_OUT_DIRECTORY}/cs/
             DESTINATION ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/proto/cs
@@ -738,6 +892,20 @@ if(HSBA_PROTOBUF_OUT)
         )
     endif()
 endif()
+
+# ---------------------------------------------------------------------------
+# Lua 脚本开发支持：LuaLS 配置与类型注解库
+# .luarc.json 的 workspace.library 以相对路径 "types" 引用注解目录，
+# 两者必须同级安装；用户将 lua/ 目录内容复制到脚本工程根目录
+# 即可获得 HsBa API 的 IDE 补全与全局变量白名单。
+# ---------------------------------------------------------------------------
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/.luarc.json
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/lua
+)
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/types/
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/HsBaSlicer/lua/types
+    FILES_MATCHING PATTERN "*.d.lua"
+)
 
 # 导出 CMake Targets 文件
 install(EXPORT HsBaSlicerTargets
@@ -793,3 +961,20 @@ endif()
 if(HSBA_SLICER_BUILD_DOCS)
   add_subdirectory("docs")
 endif()
+
+#dist：组装二进制分发包（与 docs 同为 opt-in 目标：cmake --build . --target dist，
+#普通构建与 cmake --install 均不触发）。分发包 = install 产物 + 构建期 applocal
+#部署在 bin/<Config> 的第三方运行时库；是否携带由三元组决定的 BUILD_SHARED_LIBS
+#判定（静态三元组无第三方动态库），三元组/路径信息经参数传入脚本。
+set(_hsba_dist_args
+    -NoProfile -ExecutionPolicy Bypass
+    -File "${CMAKE_CURRENT_SOURCE_DIR}/scripts/pack_binary_dist.ps1"
+    -BuildDir "${CMAKE_CURRENT_BINARY_DIR}"
+    -Config "$<CONFIG>")
+if(VCPKG_TARGET_TRIPLET)
+    list(APPEND _hsba_dist_args -Triplet "${VCPKG_TARGET_TRIPLET}")
+endif()
+add_custom_target(dist
+    COMMAND ${POWERSHELL_EXECUTABLE} ${_hsba_dist_args}
+    COMMENT "Packaging HsBaSlicer binary distribution (install tree + third-party runtime libs)"
+    VERBATIM)

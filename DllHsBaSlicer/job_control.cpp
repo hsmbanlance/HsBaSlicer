@@ -20,11 +20,13 @@
 #include <vector>
 
 #include "base/error.hpp"
+#include "coating_pipeline.h"
 #include "custom_pipeline.h"
 #include "fdm_pipeline.h"
 #include "file_transfer_pipeline.h"
 #include "geometry_store.hpp"
 #include "lom_pipeline.h"
+#include "machine_pipeline.h"
 #include "progress_stage.h"
 #include "sla_pipeline.h"
 #include "slm_pipeline.h"
@@ -119,6 +121,13 @@ struct HsBaJob
     std::string output_path;     ///< Artefact path reported by the pipeline
     std::string error_message;
 
+    /// @brief Second scalar of the post-processing results (scanned points / zone count), zero elsewhere.
+    int extra_count = 0;
+    /// @brief Material budget of the post-processing results (mm^3), zero elsewhere.
+    float extra_volume = 0.0F;
+    /// @brief Secondary artefact path of a result that writes more than one (coating mask directory).
+    std::string secondary_path;
+
     HsBaPipelineKind kind;
     HsBa::Slicer::Pipeline::ConfigClone config;  ///< Deep copy, valid for the whole run
 
@@ -142,7 +151,7 @@ namespace
 /** @brief Forward: defined in the legacy bridge section further down this file. */
 void DeliverLegacyResult(HsBaJob* job);
 
-/** @brief Whether a kind maps to one of the nine pipelines the job machinery can configure. */
+/** @brief Whether a kind maps to one of the eleven pipelines the job machinery can configure. */
 bool IsValidKind(HsBaPipelineKind kind)
 {
     return kind >= HSBA_PIPELINE_FDM && kind < HSBA_PIPELINE_KIND_COUNT;
@@ -188,7 +197,7 @@ char* DupText(const std::string& text)
  * @brief Progress thunk handed to the synchronous pipeline entries.
  *
  * Runs on the job thread. Every per-kind progress typedef is the same function type,
- * so one thunk serves all nine pipelines.
+ * so one thunk serves all eleven pipelines.
  */
 void OnJobProgress(int percent, const char* stage, void* user_data)
 {
@@ -349,6 +358,43 @@ int ExecuteKind(HsBaJob* job)
                 job->error_message = TextOf(result.error_message);
             }
             HsBaFreeCustomPipelineResult(&result);
+            break;
+        }
+        case HSBA_PIPELINE_MACHINE:
+        {
+            HsBaMachinePipelineResult_t result =
+                HsBaRunMachinePipeline(static_cast<const HsBaMachinePipelineConfig_t*>(config), OnJobProgress, job);
+            job->succeeded = result.success != 0;
+            job->total_layers = result.total_layers;
+            job->elapsed_seconds = result.elapsed_seconds;
+            job->geometry_id.store(result.geometry_id);
+            job->extra_count = result.scan_point_count;
+            job->extra_volume = result.removed_volume;
+            {
+                const std::lock_guard<std::mutex> lock(job->result_mutex);
+                job->output_path = TextOf(result.output_path);
+                job->error_message = TextOf(result.error_message);
+            }
+            HsBaFreeMachinePipelineResult(&result);
+            break;
+        }
+        case HSBA_PIPELINE_COATING:
+        {
+            HsBaCoatingPipelineResult_t result =
+                HsBaRunCoatingPipeline(static_cast<const HsBaCoatingPipelineConfig_t*>(config), OnJobProgress, job);
+            job->succeeded = result.success != 0;
+            job->total_layers = result.total_layers;
+            job->elapsed_seconds = result.elapsed_seconds;
+            job->geometry_id.store(result.geometry_id);
+            job->extra_count = result.zone_count;
+            job->extra_volume = result.coat_volume;
+            {
+                const std::lock_guard<std::mutex> lock(job->result_mutex);
+                job->output_path = TextOf(result.output_path);
+                job->secondary_path = TextOf(result.mask_dir);
+                job->error_message = TextOf(result.error_message);
+            }
+            HsBaFreeCoatingPipelineResult(&result);
             break;
         }
         case HSBA_PIPELINE_FILETRANSFER:
@@ -638,6 +684,22 @@ ConfigClone MakeConfigClone(HsBaPipelineKind kind, const void* config, const voi
                      &HsBaCustomPipelineConfig_t::output_path},
                     cancel_flag);
         break;
+    case HSBA_PIPELINE_MACHINE:
+        clone.Build(*static_cast<const HsBaMachinePipelineConfig_t*>(config),
+                    {&HsBaMachinePipelineConfig_t::model_name, &HsBaMachinePipelineConfig_t::model_path,
+                     &HsBaMachinePipelineConfig_t::scan_name, &HsBaMachinePipelineConfig_t::scan_path,
+                     &HsBaMachinePipelineConfig_t::output_path,
+                     &HsBaMachinePipelineConfig_t::post_process_lua_script},
+                    cancel_flag);
+        break;
+    case HSBA_PIPELINE_COATING:
+        clone.Build(*static_cast<const HsBaCoatingPipelineConfig_t*>(config),
+                    {&HsBaCoatingPipelineConfig_t::model_name, &HsBaCoatingPipelineConfig_t::model_path,
+                     &HsBaCoatingPipelineConfig_t::zones_json, &HsBaCoatingPipelineConfig_t::color_source_path,
+                     &HsBaCoatingPipelineConfig_t::robot_brand, &HsBaCoatingPipelineConfig_t::output_path,
+                     &HsBaCoatingPipelineConfig_t::export_lua_script},
+                    cancel_flag);
+        break;
     case HSBA_PIPELINE_FILETRANSFER:
         clone.BuildFileTransfer(*static_cast<const HsBaFileTransferPipelineConfig_t*>(config), cancel_flag);
         break;
@@ -663,11 +725,13 @@ void DeliverLegacyResult(HsBaJob* job)
     std::string error;
     std::string artifact;
     std::string extra;
+    std::string secondary;
     {
         const std::lock_guard<std::mutex> lock(job->result_mutex);
         error = job->error_message;
         artifact = job->output_path;
         extra = job->inline_content;
+        secondary = job->secondary_path;
     }
     const int success = job->succeeded ? 1 : 0;
     const double elapsed = job->elapsed_seconds;
@@ -786,6 +850,39 @@ void DeliverLegacyResult(HsBaJob* job)
         result->geometry_id = geometry;
         job->on_legacy_done(result, job->legacy_thunk);
         HsBaFreeCustomPipelineResult(result);
+        delete result;
+        break;
+    }
+    case HSBA_PIPELINE_MACHINE:
+    {
+        HsBaMachinePipelineResult_t* result = new HsBaMachinePipelineResult_t{};
+        result->success = success;
+        result->total_layers = layers;
+        result->output_path = DupText(artifact);
+        result->error_message = DupText(error);
+        result->elapsed_seconds = elapsed;
+        result->scan_point_count = job->extra_count;
+        result->removed_volume = job->extra_volume;
+        result->geometry_id = geometry;
+        job->on_legacy_done(result, job->legacy_thunk);
+        HsBaFreeMachinePipelineResult(result);
+        delete result;
+        break;
+    }
+    case HSBA_PIPELINE_COATING:
+    {
+        HsBaCoatingPipelineResult_t* result = new HsBaCoatingPipelineResult_t{};
+        result->success = success;
+        result->total_layers = layers;
+        result->output_path = DupText(artifact);
+        result->error_message = DupText(error);
+        result->elapsed_seconds = elapsed;
+        result->zone_count = job->extra_count;
+        result->coat_volume = job->extra_volume;
+        result->mask_dir = DupText(secondary);
+        result->geometry_id = geometry;
+        job->on_legacy_done(result, job->legacy_thunk);
+        HsBaFreeCoatingPipelineResult(result);
         delete result;
         break;
     }

@@ -11,16 +11,35 @@ int main(void){ return CHK(1); }
 " ${result})
 endfunction()
 
+# C++ feature probe: run check_cxx_source_compiles at a chosen standard (default
+# 20) with CMake >= 4.5's std-module scan disabled. That scan (clang-scan-deps
+# building the synthetic cmake_cxx_std BMI) fails under cross toolchains such as
+# the Android NDK, making every probe report "Failed" despite full C++20 support.
+function(hsba_check_cxx_std_compiles source result)
+  if(ARGC GREATER 2)
+    set(_std "${ARGV2}")
+  else()
+    set(_std 20)
+  endif()
+  set(_std_saved "${CMAKE_CXX_STANDARD}")
+  set(_scan_saved "${CMAKE_CXX_SCAN_FOR_MODULES}")
+  set(CMAKE_CXX_STANDARD "${_std}")
+  set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+  check_cxx_source_compiles("${source}" ${result})
+  set(CMAKE_CXX_STANDARD "${_std_saved}")
+  set(CMAKE_CXX_SCAN_FOR_MODULES "${_scan_saved}")
+endfunction()
+
 # C++ feature checks
 function(check_cxx_feature_concepts result)
-	check_cxx_source_compiles(
+  hsba_check_cxx_std_compiles(
 "template<typename T> concept C = true;
 int main() { return 0; }
 " ${result})
 endfunction()
 
 function(check_cxx_feature_ranges result)
-	check_cxx_source_compiles(
+  hsba_check_cxx_std_compiles(
 "#include <ranges>
 #include <vector>
 static_assert(std::ranges::range<std::vector<int>>);
@@ -29,7 +48,7 @@ int main() { return 0; }
 endfunction()
 
 function(check_cxx_feature_source_location result)
-	check_cxx_source_compiles(
+  hsba_check_cxx_std_compiles(
 "#include <source_location>
 int main(){ auto loc = std::source_location::current(); (void)loc; }
 " ${result})
@@ -37,7 +56,7 @@ endfunction()
 
 # Non-type template parameter: class-type
 function(check_cxx_feature_nttp_class result)
-	check_cxx_source_compiles(
+  hsba_check_cxx_std_compiles(
 "struct S { int v; };
 constexpr S s{1};
 template <S> struct X {};
@@ -48,7 +67,7 @@ endfunction()
 
 # Non-type template parameter: floating point
 function(check_cxx_feature_nttp_fp result)
-	check_cxx_source_compiles(
+  hsba_check_cxx_std_compiles(
 "constexpr double d = 3.1415;
 template<double> struct Y {};
 Y<d> y;
@@ -58,7 +77,7 @@ endfunction()
 
 # Template-template parameter matching (P0522R0 style)
 function(check_cxx_feature_template_template_matching result)
-	check_cxx_source_compiles(
+  hsba_check_cxx_std_compiles(
 "template<template<typename, int = 0> class TT> struct S {};
 template<typename T, int N = 0> struct A {};
 S<A> s;
@@ -68,7 +87,7 @@ endfunction()
 
 # Optional: C++ coroutines
 function(check_cxx_feature_coroutines result)
-	check_cxx_source_compiles(
+  hsba_check_cxx_std_compiles(
 "#include <coroutine>
 struct A {
 	struct promise_type {
@@ -86,10 +105,10 @@ endfunction()
 
 # Optional: explicit object parameter (explicit this)
 function(check_cxx_feature_explicit_this result)
-	check_cxx_source_compiles(
+  hsba_check_cxx_std_compiles(
 "struct S { void foo(this S& self, int) {} };
 int main(){ S s; s.foo(1); return 0; }
-" ${result})
+" ${result} "23")
 endfunction()
 
 # C++20 modules support check

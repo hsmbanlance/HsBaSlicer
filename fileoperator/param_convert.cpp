@@ -18,9 +18,9 @@ namespace
 // TypeInfo* set of all supported C enum types; these fields are always stored as int64_t and read
 // back as int. Under the C ABI these enums are int-compatible with value range [0,4], so
 // reinterpreting them as int is well defined.
-const std::array<Utils::TypeInfo*, 14>& EnumTypeInfos()
+const std::array<Utils::TypeInfo*, 17>& EnumTypeInfos()
 {
-    static const std::array<Utils::TypeInfo*, 14> infos = {
+    static const std::array<Utils::TypeInfo*, 17> infos = {
         Utils::GetTypeInfo<HsBaFillMode_t>(),       Utils::GetTypeInfo<HsBaSupportPattern_t>(),
         Utils::GetTypeInfo<HsBaGCodeFirmware_t>(),  Utils::GetTypeInfo<HsBaSlaSupportPattern_t>(),
         Utils::GetTypeInfo<HsBaSlaImageType_t>(),   Utils::GetTypeInfo<HsBaSlmMaterial_t>(),
@@ -28,6 +28,8 @@ const std::array<Utils::TypeInfo*, 14>& EnumTypeInfos()
         Utils::GetTypeInfo<HsBaLomCutMode_t>(),     Utils::GetTypeInfo<HsBaTdpBinderMode_t>(),
         Utils::GetTypeInfo<HsBaWaamMaterial_t>(),   Utils::GetTypeInfo<HsBaWaamWeldProcess_t>(),
         Utils::GetTypeInfo<HsBaWaamProtection_t>(), Utils::GetTypeInfo<HsBaWaamRobotType_t>(),
+        Utils::GetTypeInfo<HsBaMachineStrategy_t>(), Utils::GetTypeInfo<HsBaMachineAxis_t>(),
+        Utils::GetTypeInfo<HsBaCoatingMode_t>(),
     };
     return infos;
 }

@@ -82,6 +82,44 @@ HSBA_SLICER_LIB_API void SetupLuaPipelineEnvironment(lua_State* L, LuaPipelineCo
  */
 HSBA_SLICER_LIB_API LuaPipelineOutput RunLuaPipeline(const LuaPipelineContext& ctx);
 
+/**
+ * @brief Bridge to the process Lua policy store, exported by the image that creates the Lua states.
+ *
+ * utils/LuaSandbox.hpp keeps the policy in an inline function-local object, which means one copy per
+ * binary image. Every `lua_State` of a pipeline run is created inside this library (2D, paths, meshmodel,
+ * support and Extends are static libraries linked into it), so the copy the pipeline consults lives here,
+ * and a host in another image - the DllHsBaSlicer C ABI, the REST server executable - has to reach it
+ * through these functions instead of configuring a copy nothing reads. A build with
+ * BUILD_SHARED_LIBS=OFF collapses the images into one and the indirection costs nothing.
+ *
+ * @{
+ */
+
+/**
+ * @brief Set the policy of this process, as the C ABI of DllHsBaSlicer forwards to it.
+ * @param policy Name ("open"/"standard"/"strict") or the decimal flag value; NULL/"" leaves the flags alone.
+ * @param preset_dirs ';' separated host directories replacing the preset list; NULL/"" leaves it alone.
+ * @return 0 when accepted, -1 when the policy names nothing recognised (nothing changes then).
+ */
+HSBA_SLICER_LIB_API int SetLuaPipelinePolicy(const char* policy, const char* preset_dirs);
+
+/** @brief The flag bits in force for scripts that are not host presets. */
+HSBA_SLICER_LIB_API int GetLuaPipelinePolicyFlags();
+
+/** @brief The policy as a name: static literal ("open"/"standard"/"strict"/"custom"), never NULL. */
+HSBA_SLICER_LIB_API const char* GetLuaPipelinePolicyName();
+
+/** @brief How many host preset directories are registered. */
+HSBA_SLICER_LIB_API int GetLuaPipelinePresetDirCount();
+
+/** @brief Append one host preset directory (NULL/"" ignored). */
+HSBA_SLICER_LIB_API void AddLuaPipelinePresetDir(const char* dir);
+
+/** @brief Mark a directory as never trusted, whatever the preset list says (NULL/"" ignored). */
+HSBA_SLICER_LIB_API void AddLuaPipelineDeniedDir(const char* dir);
+/** @}
+ */
+
 }  // namespace HsBa::Slicer
 
 #endif  // !HSBA_SLICER_LIB_LUA_PIPELINE_HPP

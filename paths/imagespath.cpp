@@ -9,6 +9,7 @@
 #include <sstream>
 
 #include "utils/LuaNewObject.hpp"
+#include "utils/LuaSandbox.hpp"
 #include <lua.hpp>
 
 #include "base/encoding_convert.hpp"
@@ -57,7 +58,10 @@ void ImagesPath::Save(const std::filesystem::path& path, std::string_view script
     {
         throw RuntimeError("Lua init failed");
     }
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}, script));
+    // The archive this call was asked to produce is the run's own output, so its directory belongs to the
+    // confinement; a confined script may stage entries into it but not reach past it.
+    AddLuaFsScope(L.get(), path_to_utf8(path.parent_path()));
     // register helpers
     RegisterLuaZipper(L.get());
     Cipher::RegisterLuaCipher(L.get());
@@ -139,7 +143,10 @@ void ImagesPath::Save(const std::filesystem::path& path, std::string_view script
     {
         throw RuntimeError("Lua init failed");
     }
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}, script));
+    // The archive this call was asked to produce is the run's own output, so its directory belongs to the
+    // confinement, exactly as in the overload above.
+    AddLuaFsScope(L.get(), path_to_utf8(path.parent_path()));
     RegisterLuaZipper(L.get());
     Cipher::RegisterLuaCipher(L.get());
 #ifdef HSBA_USE_BIT7Z
@@ -208,6 +215,9 @@ void ImagesPath::Save(const std::filesystem::path& path, std::string_view script
 void ImagesPath::Save(const std::filesystem::path& path, const std::filesystem::path& script_file,
                       std::string_view funcName, const std::function<void(lua_State*)>& lua_reg) const
 {
+    // The text read below is handed to the inline overload, which is where the state is built; vouch for it
+    // here so a host preset script keeps its full environment.
+    const LuaPresetScope preset_scope(IsLuaPresetScript(script_file.string()));
     std::ifstream const ifs(script_file, std::ios::binary);
     if (!ifs)
     {
@@ -231,7 +241,7 @@ std::string ImagesPath::ToString(std::string_view script, const std::function<vo
     {
         throw RuntimeError("Lua init failed");
     }
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}, script));
     // register helpers
     Cipher::RegisterLuaCipher(L.get());
     if (lua_reg)
@@ -298,7 +308,7 @@ std::string ImagesPath::ToString(const std::string_view script, const std::strin
     {
         throw RuntimeError("Lua init failed");
     }
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}, script));
     Cipher::RegisterLuaCipher(L.get());
     if (lua_reg)
     {
@@ -355,6 +365,7 @@ std::string ImagesPath::ToString(const std::string_view script, const std::strin
 std::string ImagesPath::ToString(const std::filesystem::path& script_file, const std::string_view funcName,
                                  const std::function<void(lua_State*)>& lua_reg) const
 {
+    const LuaPresetScope preset_scope(IsLuaPresetScript(script_file.string()));
     std::ifstream const ifs(script_file, std::ios::binary);
     if (!ifs)
     {

@@ -6,11 +6,11 @@
 | --- | --- | --- |
 | 结构化进度阶段 | `progress_stage.h` | 进度文本是会变的英文串，GUI 需要稳定的枚举与标识符来做配色、时间线、i18n |
 | 层几何快照 | `geometry_export.h` | 轮廓 / 填充 / 支撑只在流水线内部存在，GUI 无法绘制逐层预览 |
-| 作业句柄与取消 | `job_control.h` | 九个同步入口阻塞调用线程，旧"异步"入口历史上同样阻塞，且无法中途取消 |
+| 作业句柄与取消 | `job_control.h` | 十一个同步入口阻塞调用线程，旧"异步"入口历史上同样阻塞，且无法中途取消 |
 
 三者互相咬合：阶段枚举是取消状态的表达形式，作业句柄把阶段与几何的 id 一并回传给宿主。
 
-> 前置阅读：[DllHsBaSlicer 模块总览](./README.md)。九个 `HsBaRun*Pipeline` 同步入口的签名与配置字段不在本文重复。
+> 前置阅读：[DllHsBaSlicer 模块总览](./README.md)。十一个 `HsBaRun*Pipeline` 同步入口的签名与配置字段不在本文重复。
 
 ## ABI 变更声明（升级必读）
 
@@ -70,8 +70,16 @@ HSBA_SLICER_API const char* HsBaStageLabel(HsBaStage_t stage);      // 枚举 �
 | 16 | `HSBA_STAGE_EXPORT` | `export` | Exporting |
 | 17 | `HSBA_STAGE_DONE` | `done` | Complete |
 | 18 | `HSBA_STAGE_CANCELLED` | `cancelled` | Cancelled |
+| 19 | `HSBA_STAGE_ALIGN` | `scan.align` | Aligning scan |
+| 20 | `HSBA_STAGE_REMESH` | `scan.remesh` | Remeshing scan |
+| 21 | `HSBA_STAGE_STOCK` | `stock.compute` | Computing stock |
+| 22 | `HSBA_STAGE_TOOLPATH` | `toolpath.start` | Generating cut path |
+| 23 | `HSBA_STAGE_ZONE` | `zone.partition` | Partitioning zones |
+| 24 | `HSBA_STAGE_SPRAY` | `spray.start` | Generating spray path |
 
 超出枚举范围的取值（例如旧宿主传入的越界整数）一律返回 `"unknown"` / `"Unknown"`。
+
+> **`path.start` 与 `toolpath.start` 不是同一件事**：19-24 是为两条后处理流水线新增的，其中 `HSBA_STAGE_TOOLPATH` 的 label 是 `Generating cut path`，而既有 `HSBA_STAGE_PATH`（14）的 label 恰好也是 `Generating tool path`。文本 `"Generating tool path"` 现在走精确表归到 `TOOLPATH`；label 只作输出展示，不参与分类，因此旧宿主的配色映射不受影响。
 
 ### 匹配规则
 
@@ -79,13 +87,14 @@ HSBA_SLICER_API const char* HsBaStageLabel(HsBaStage_t stage);      // 枚举 �
 
 | 前缀 | 阶段 | 存在原因 |
 | --- | --- | --- |
-| `Slicing bead` / `Slicing sheet` / `Slicing layer` | `SLICING_LAYER` | 各工艺的逐层文案不同 |
+| `Slicing bead` / `Slicing sheet` / `Slicing layer` / `Slicing coating` | `SLICING_LAYER` | 各工艺的逐层文案不同 |
 | `Exporting` | `EXPORT` | 尾部会带脚本名或包名 |
 | `Writing ` | `WRITE_FILE` | 尾部带文件名 |
 | `Support disabled` | `SUPPORT_DISABLED` | 括号限定语 |
 | `Loading model` | `LOAD_MODEL` | 尾部带模型名 |
 | `Pipeline complete` | `DONE` | 尾部带耗时 |
 | `Cancelled` | `CANCELLED` | 尾部带原因 |
+| `Aligning scan` / `Scan aligned` / `Remeshing scan` / `Computing machining stock` / `Machining stock computed` / `Generating tool path` / `Tool path generated` / `Partitioning zones` / `Zones partitioned` / `Generating spray path` / `Spray path generated` | `ALIGN` / `REMESH` / `STOCK` / `TOOLPATH` / `ZONE` / `SPRAY` | 后处理两类的阶段与完成文本成对出现 |
 
 > **`custom` 流水线（Lua）的文本几乎必然分类为 `UNKNOWN`**：脚本报什么是宿主自己决定的。若要 GUI 得到阶段语义，请在 Lua 里复用上面表中的英文文案，或走 `HsBaJobGetProgress` 只取百分比。
 
@@ -166,7 +175,7 @@ if (job) {
 
 ### 统一结果视图
 
-`HsBaJobResultView_t` 是九个 per-kind 结果结构体的公共形状（在 `pipelinetypes/pipeline_types.h` 中定义），字符串由 `malloc` 分配：
+`HsBaJobResultView_t` 是十一个 per-kind 结果结构体的公共形状（在 `pipelinetypes/pipeline_types.h` 中定义），字符串由 `malloc` 分配：
 
 ```c
 typedef struct HsBaJobResultView {
@@ -198,6 +207,8 @@ typedef struct HsBaJobResultView {
 | SLS / SLM / LOM / TDP | 切片循环后 |
 | WAAM | 切片循环后、机器人路径前 |
 | Custom / FileTransfer | Lua 调用（或传输）前与返回后各一次 |
+| MACHINE | 刀路逐层循环内（层与层之间）、规划完成写文件前 |
+| COATING | 分层循环内、每个分区的枪路建完后、预览采集后写文件前 |
 
 因此**单个长步骤无法被硬中断**：网格加载（`HsBaLoadModel`）、一次 Lua 回调、zip 压缩必须跑完。跨 C ABI 时取消语义体现在 `error_message` 的 `"Cancelled"` 前缀上（结果结构体没有状态字段），作业层把它翻译成 `HSBA_JOB_CANCELLED`，REST 层翻译成 `cancelled` 状态。
 
@@ -240,7 +251,7 @@ HSBA_SLICER_API void        HsBaFreeGeometryPath(HsBaGeometryPath_t* path);
 
 ### 连续工具路径
 
-按层给出的环只是横截面：它们说明某一层在哪里，却不说明机器按什么顺序走过它，也没有任何东西把相邻两层连起来。对于一次连续挤出（螺旋 / 花瓶模式）的作业，额外把那条线本身存成真正的三维折线，每个点带上它自己的 `z`。只有 **FDM、TDP、WAAM** 配置里的 `spiral_mode = 1` 会写入；SLS、SLM、LOM、SLA 以及所有非螺旋作业的路径为空——`HsBaGeometryPathPointCount()` 返回 0，`HsBaGetGeometryPath()` 返回失败。折线没有 `closed` 标志：它就是一串线段，调用方直接把相邻点连成直线，因为那些直线正是喷嘴走过的轨迹。
+按层给出的环只是横截面：它们说明某一层在哪里，却不说明机器按什么顺序走过它，也没有任何东西把相邻两层连起来。对于一次连续挤出（螺旋 / 花瓶模式）的作业，额外把那条线本身存成真正的三维折线，每个点带上它自己的 `z`。只有 **FDM、TDP、WAAM** 配置里的 `spiral_mode = 1` 会写入；SLS、SLM、LOM、SLA 以及所有非螺旋作业的路径为空——`HsBaGeometryPathPointCount()` 返回 0，`HsBaGetGeometryPath()` 返回失败。两条后处理流水线没有螺旋开关：**MACHINE 写入完整刀路，COATING 写入完整枪路**，只要 `capture_geometry != 0` 就一定有折线（刀路 / 枪路本身就是它们唯一的产出形态）。折线没有 `closed` 标志：它就是一串线段，调用方直接把相邻点连成直线，因为那些直线正是喷嘴走过的轨迹。
 
 路径导出与单层快照遵守同样的**一次 `malloc`** 契约（只调用一次 `HsBaFreeGeometryPath()`，不单独 free 任何数组），并且住在同一个快照里：`Retain` / `Release` 快照时路径随之存活或回收，不会各自计数。
 
@@ -251,6 +262,8 @@ HSBA_SLICER_API void        HsBaFreeGeometryPath(HsBaGeometryPath_t* path);
 | FDM | 主轮廓（含内孔） | 填充线 | 支撑截面 |
 | SLA | 曝光轮廓 | **仅 layer 0** 放地板 / 筏层，其余层为空 | 支撑截面 |
 | SLS / SLM / LOM / TDP / WAAM | 层轮廓 | 空（`fill_count == 0`） | 空（`support_count == 0`） |
+| MACHINE | 目标 CAD 截面（名义尺寸） | 该层待磨除的材料带 | 空（`support_count == 0`） |
+| COATING | PLATING 为镀层包络，其余模式为零件截面 | 该层生效的分区掩膜 | 空（`support_count == 0`） |
 | Custom / FileTransfer | 无快照，`geometry_id` 恒为 0 | — | — |
 
 ### 内存所有权
@@ -297,7 +310,7 @@ if (layers > 0 && HsBaRetainGeometrySnapshot(gid) == gid) {
 | 现象 | 原因与处理 |
 | --- | --- |
 | `HsBaGeometryLayerCount(id)` 返回 0，但作业确实成功 | 提交时 `capture_geometry` 是 0，或快照已被池淘汰（调低并发预览数、或先 `Retain`） |
-| `HsBaGeometryPathPointCount(id)` 返回 0，但层数大于 0 | 这次作业不是螺旋运行（`spiral_mode = 0`），或该流水线根本没有这个字段（SLS / SLM / LOM / SLA）——此时只存层快照 |
+| `HsBaGeometryPathPointCount(id)` 返回 0，但层数大于 0 | 这次作业不是螺旋运行（`spiral_mode = 0`），或该流水线没有连续路径概念（SLS / SLM / LOM / SLA）——此时只存层快照。MACHINE / COATING 只要采集就必有折线，返回 0 意味着 `capture_geometry` 没开 |
 | 取消按钮"没有立即生效" | 协作式取消只在阶段/层边界起作用；正在进行的是网格加载或一次 Lua 回调，等它结束 |
 | 取消后读到空结果 | 已终态但 `HsBaJobCopyResult` 在等待前被调用；先 `HsBaWaitJob`，或只在 `on_done` 里取 |
 | `error_message` 以 `Cancelled` 开头却判定为失败 | 结果结构体没有状态字段，同步入口只能靠前缀识别取消；用 `HsBaJobGetState` 或 REST 的 `state` |
@@ -310,14 +323,20 @@ if (layers > 0 && HsBaRetainGeometrySnapshot(gid) == gid) {
 tests/GuiApi/progress_stage_test.cpp   -> gui_progress_stage_test    文本→枚举全覆盖、归一化、越界回落
 tests/GuiApi/geometry_store_test.cpp   -> gui_geometry_store_test    槽位映射、LRU 上限、引用计数、空采集、连续路径往返
 tests/GuiApi/job_control_test.cpp      -> gui_job_control_test       提交不阻塞、取消状态机、回调线程、几何读回
+tests/GuiApi/machine_pipeline_test.cpp -> gui_machine_pipeline_test  切削磨全流程：默认值、刀路几何、取消、几何采集
+tests/GuiApi/coating_pipeline_test.cpp -> gui_coating_pipeline_test  涂层全流程：分区表、掩膜图、机器人品牌、导出脚本
 ```
 
-三个目标由 `tests/CMakeLists.txt` 中 `if(TARGET DllHsBaSlicer)` 段定义：`gui_progress_stage_test` 与 `gui_job_control_test` 链接导出的 DllHsBaSlicer，`gui_geometry_store_test` 则直接把内部 `DllHsBaSlicer/geometry_store.cpp` 编进测试（快照池不经 C ABI 导出，无法从 DLL 侧构造快照），并定义 `HSBA_SLICER_EXPORTS` 以保证导出宏按 dllexport 编译。
+五个目标由 `tests/CMakeLists.txt` 中 `if(TARGET DllHsBaSlicer)` 段定义：`gui_progress_stage_test`、`gui_job_control_test` 与两个后处理流水线测试链接导出的 DllHsBaSlicer，`gui_geometry_store_test` 则直接把内部 `DllHsBaSlicer/geometry_store.cpp` 编进测试（快照池不经 C ABI 导出，无法从 DLL 侧构造快照），并定义 `HSBA_SLICER_EXPORTS` 以保证导出宏按 dllexport 编译。
+
+两条后处理流水线各有一个同名的 `_single_thread` ctest 条目：同一个可执行文件在 `HSBA_PIPELINE_THREADS=1` 下再跑一遍，作为分层 / 喷涂并行循环的单线程一致性回归；用例使用固定临时文件名，因此这两条目标 `RUN_SERIAL`。
 
 `gui_job_control_test` 的几何用例需要真实网格，仅在设置了环境变量 `HSBA_SAMPLE_MODEL` 时执行；其余用例用"模型文件不存在"作为确定性夹具，无需模型数据。
 
 ## 集成指南
 
-- **[DllHsBaSlicer 模块总览](./README.md)** —— 九个流水线入口与全部配置字段
+- **[DllHsBaSlicer 模块总览](./README.md)** —— 十一个流水线入口与全部配置字段
 - **[Qt / wxWidgets 桌面框架集成](./qt_wxwidgets_integration.md)** —— 作业句柄接进信号槽 / `CallAfter`
 - **[Unity / Unreal Engine 游戏引擎集成](./game_engine_integration.md)** —— 新尾部字段的 P/Invoke 结构体对照
+- **[切削磨后处理流水线（MACHINE）](./machine_pipeline.md)** —— 阶段序列与刀路几何规则
+- **[上色镀层后处理流水线（COATING）](./coating_pipeline.md)** —— 分区表、枪路几何与掩膜图

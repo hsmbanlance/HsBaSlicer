@@ -1,0 +1,54 @@
+syntax = "proto3";
+
+package HsbaProto;
+
+// MACHINE (subtractive cut/grind) post-processing pipeline.
+// The printed part is scanned, the point cloud is rebuilt, differenced against the
+// target model and the resulting stock is machined level by level.
+
+enum machine_strategy
+{
+    pipe_machine_ring = 0; // concentric ring clearing
+    pipe_machine_zigzag = 1; // zigzag pass clearing
+}
+
+enum machine_axis
+{
+    pipe_machine_axis_z = 0; // level along Z
+    pipe_machine_axis_x = 1; // level along X
+    pipe_machine_axis_y = 2; // level along Y
+}
+
+message machine_pipe_config
+{
+    string machine_pipe_config_model_name = 1; // target model pool name
+    string machine_pipe_config_model_path = 2; // target model file path
+
+    string machine_pipe_config_scan_name = 3; // scanned point-cloud pool name
+    string machine_pipe_config_scan_path = 4; // scanned point-cloud file path
+
+    float machine_pipe_config_stock_allowance = 5; // surface material to keep (mm)
+    float machine_pipe_config_layer_height = 6; // depth of cut per machining level (mm)
+    float machine_pipe_config_cutter_diameter = 7; // tool diameter (mm)
+    float machine_pipe_config_stepover = 8; // radial distance between passes (mm)
+
+    machine_strategy machine_pipe_config_strategy = 9; // in-layer removal strategy
+    machine_axis machine_pipe_config_axis = 10; // leveling axis of the machining layers
+
+    float machine_pipe_config_voxel_size = 11; // reconstruction voxel edge (mm), 0 = estimate
+    int32 machine_pipe_config_outlier_k = 12; // statistical outlier neighbour count, 0 = keep all
+
+    string machine_pipe_config_output_path = 13; // tool-path output path (.nc/.gcode)
+    string machine_pipe_config_post_process_lua_script = 14; // Lua script injecting CAM words
+}
+
+message machine_pipe_result
+{
+    bool machine_pipe_result_success = 1; // result success
+    int32 machine_pipe_result_total_layers = 2; // number of machining levels
+    string machine_pipe_result_output_path = 3; // written tool-path path
+    string machine_pipe_result_error_message = 4; // error message
+    double machine_pipe_result_elapsed_seconds = 5; // elapsed seconds
+    int32 machine_pipe_result_scan_point_count = 6; // points used by the reconstruction
+    float machine_pipe_result_removed_volume = 7; // planned removal volume (mm^3)
+}

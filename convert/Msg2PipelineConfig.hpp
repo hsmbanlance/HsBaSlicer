@@ -12,6 +12,8 @@
 #include "fdm_pipeline.pb.h"
 #include "file_transfer_pipeline.pb.h"
 #include "lom_pipeline.pb.h"
+#include "machine_pipeline.pb.h"
+#include "coating_pipeline.pb.h"
 #include "sla_pipeline.pb.h"
 #include "slm_pipeline.pb.h"
 #include "sls_pipeline.pb.h"
@@ -97,6 +99,24 @@ void MsgToWaamConfig(const HsbaProto::waam_pipe_config& msg, HsBaWaamPipelineCon
 
 /// @brief Convert proto message to WAAM pipeline C result.
 void MsgToWaamResult(const HsbaProto::waam_pipe_result& msg, HsBaWaamPipelineResult_t* result);
+
+/// @brief Convert proto message to subtractive post-processing C config.
+/// @note String fields are allocated with malloc; caller must free the struct
+///       or pass it through HsBaRunMachinePipeline which copies internally.
+void MsgToMachineConfig(const HsbaProto::machine_pipe_config& msg, HsBaMachinePipelineConfig_t* config);
+
+/// @brief Convert proto message to subtractive post-processing C result.
+/// @note String fields (output_path, error_message) are allocated with malloc;
+///       caller must call HsBaFreeMachinePipelineResult to release.
+void MsgToMachineResult(const HsbaProto::machine_pipe_result& msg, HsBaMachinePipelineResult_t* result);
+
+/// @brief Convert proto message to coating post-processing C config.
+void MsgToCoatingConfig(const HsbaProto::coating_pipe_config& msg, HsBaCoatingPipelineConfig_t* config);
+
+/// @brief Convert proto message to coating post-processing C result.
+/// @note String fields (output_path, error_message, mask_dir) are allocated with malloc;
+///       caller must call HsBaFreeCoatingPipelineResult to release.
+void MsgToCoatingResult(const HsbaProto::coating_pipe_result& msg, HsBaCoatingPipelineResult_t* result);
 
 }  // namespace HsBa::Slicer
 

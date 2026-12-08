@@ -46,6 +46,15 @@ struct ServerConfig
     long long upload_max_total_mb = 0;          ///< Directory-wide size cap (0 = unlimited).
     int upload_sweep_interval_seconds = 60;     ///< Background retention sweep period.
 
+    /* [lua] */
+    /// @brief Lua confinement for request-supplied scripts: open | standard | strict | a decimal flag value.
+    ///
+    /// Empty means "the ini did not say", which lets HSBA_LUA_POLICY apply; a value written here always
+    /// outranks the environment. An unset policy is installed as "standard" by EffectiveLuaPolicy.
+    std::string lua_policy;
+    /// @brief ';' separated host directories whose Lua scripts keep full access (empty = no exemption).
+    std::string lua_preset_dirs;
+
     /* [paramstore] */
     bool paramstore_enabled = false;                                       ///< True when a backend was configured.
     HsBaParamStoreBackend paramstore_backend = HSBA_PARAM_BACKEND_SQLITE;  ///< ParamStore backend.
@@ -67,6 +76,23 @@ struct ServerConfig
  * @throws boost::property_tree::file_parser_error when the file exists but is malformed.
  */
 ServerConfig LoadServerConfig(const std::string& path);
+
+/**
+ * @brief Fill in the settings the ini left empty from the environment.
+ *
+ * A container image can keep restapi.ini token-free and inject the secret at run time; the same rule is
+ * used for the Lua policy. An ini value always wins, and nothing here can be reached from a request.
+ * @param cfg Configuration to update in place.
+ */
+void ApplyEnvFallbacks(ServerConfig& cfg);
+
+/**
+ * @brief The policy name to install for a configuration, defaults and environment already applied.
+ * @param cfg Loaded configuration.
+ * @return @p cfg.lua_policy when it was configured, "standard" otherwise (a network-facing server must not
+ *         run request bodies with a full interpreter, so confinement is the default).
+ */
+std::string EffectiveLuaPolicy(const ServerConfig& cfg);
 
 }  // namespace HsBa::Slicer::RestApi
 

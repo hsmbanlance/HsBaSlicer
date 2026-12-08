@@ -19,6 +19,7 @@
 #include "base/error.hpp"
 #include "base/template_helper.hpp"
 #include "utils/LuaNewObject.hpp"
+#include "utils/LuaSandbox.hpp"
 
 
 namespace HsBa::Slicer
@@ -1667,7 +1668,7 @@ Polygons LuaCustomFill(const Polygons& poly, const std::string& scriptPath, cons
     {
         throw RuntimeError("Failed to create Lua state");
     }
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust(scriptPath));
 
     // load register functions
     RegisterLuaPolygonOperations(L.get());
@@ -1758,7 +1759,7 @@ Polygons LuaCustomFillString(const Polygons& poly, const std::string& luaScript,
     {
         throw RuntimeError("Failed to create Lua state");
     }
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}, luaScript));
 
     RegisterLuaPolygonOperations(L.get());
     RegisterLuaPolygonFillFunctions(L.get());

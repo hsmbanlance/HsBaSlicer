@@ -63,6 +63,9 @@ jobs:
         run: |
           echo "VCPKG_ROOT=${{ github.workspace }}/vcpkg" >> $GITHUB_ENV
           echo "ANDROID_NDK=$ANDROID_NDK" >> $GITHUB_ENV
+          # vcpkg's scripts/toolchains/android.cmake locates the NDK via ANDROID_NDK_HOME
+          # (not ANDROID_NDK); export it so detect_compiler and port builds use this r27d.
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK" >> $GITHUB_ENV
           echo "VCPKG_FEATURE_FLAGS=versions" >> $GITHUB_ENV
 
       - name: Set up vcpkg binary cache backend
@@ -90,7 +93,7 @@ jobs:
           ok=0
           for attempt in 1 2 3 4 5; do
             echo ">>> CMake configure attempt ${attempt}/5"
-            if cmake -B build-android -S . -G Ninja \
+            if cmake -Wno-deprecated -B build-android -S . -G Ninja \
               -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
               -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
@@ -98,6 +101,7 @@ jobs:
               -DANDROID_NDK="$ANDROID_NDK" \
               -DANDROID_ABI=arm64-v8a \
               -DANDROID_PLATFORM=android-28 \
+              -DCMAKE_CXX_STANDARD=20 \
               -DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS="$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang-scan-deps"; then
               ok=1
               break
@@ -118,6 +122,17 @@ jobs:
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
           cp build-android/android_libs/arm64-v8a/*.so android/app/src/main/jniLibs/arm64-v8a/ || true
 
+      # Gradle 8.7 / AGP 8.3.2 only run on Java <=21; the ubuntu runner's
+      # default JDK drifted to 25 (class file major 69) and breaks APK builds.
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Build APK
+        shell: bash
+        run: |
           sudo apt-get update
           sudo apt-get install -y wget unzip git
           GRADLE_VERSION=8.7

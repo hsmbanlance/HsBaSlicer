@@ -28,7 +28,11 @@ param(
     
     # 对应 VCPKG_MANIFEST_NO_DEFAULT_FEATURES：ON 时忽略 vcpkg.json 的 default-features
     [Parameter(Mandatory=$false)]
-    [string]$NoDefaultFeatures = "OFF"
+    [string]$NoDefaultFeatures = "OFF",
+
+    # 可选：同时输出第三方许可证索引（二进制分发随行，补足部分 port 无 copyright 文本）
+    [Parameter(Mandatory=$false)]
+    [string]$NoticesPath = ""
 )
 
 # 获取当前时间戳
@@ -151,6 +155,7 @@ if (Test-Path $vcpkgJsonPath) {
             "boost-uuid" = @{ license = "BSL-1.0"; homepage = "https://www.boost.org/" }
             "boost-pfr" = @{ license = "BSL-1.0"; homepage = "https://www.boost.org/" }
             "cgal" = @{ license = "GPL-3.0-or-later"; homepage = "https://www.cgal.org/" }
+            "cgltf" = @{ license = "MIT"; homepage = "https://github.com/jkuhlmann/cgltf" }
             "clipper2" = @{ license = "BSL-1.0"; homepage = "https://github.com/AngusJohnson/Clipper2" }
             "cpp-httplib" = @{ license = "MIT"; homepage = "https://github.com/yhirose/cpp-httplib" }
             "libjpeg-turbo" = @{ license = "IJG"; homepage = "https://libjpeg-turbo.org/" }
@@ -280,3 +285,32 @@ Write-Host "Manifest Features: ${Features}"
 Write-Host "Enabled Features: $($enabledFeatures -join ', ')"
 Write-Host "Project License: $projectLicense"
 Write-Host "Configure Time: $timestamp"
+
+# 可选：第三方许可证索引（SPDX + 主页），供二进制分发随 LICENSE.txt/copyright 文本同行
+if ($NoticesPath -and $addedLibs) {
+    $lines = @()
+    $lines += "HsBaSlicer - Third-Party Licenses Index"
+    $lines += "=" * 60
+    $lines += ""
+    $lines += "This build's project license: $projectLicense (full text: LICENSE.txt at package root)."
+    $lines += ""
+    $lines += "Third-party libraries (name: license SPDX, homepage):"
+    $boostMerged = $false
+    foreach ($name in ($addedLibs.Keys | Sort-Object)) {
+        $info = $libInfoMap[$name]
+        if ($name -match '^boost') {
+            # 所有 boost-* 拆分 port 同为 BSL-1.0 定制协议，索引合并为一行
+            if (-not $boostMerged) {
+                $lines += ("  - boost (all boost-* ports): {0}, {1}" -f $info.license, $info.homepage)
+                $boostMerged = $true
+            }
+            continue
+        }
+        $lines += ("  - {0}: {1}, {2}" -f $name, $info.license, $info.homepage)
+    }
+    $lines += ""
+    $lines += "License texts copied by vcpkg ports live under licenses/thirdparty/<port>/copyright."
+    $lines += "Ports without a copied text (e.g. Boost, BSL-1.0) refer to the homepages above."
+    [System.IO.File]::WriteAllText($NoticesPath, ($lines -join "`r`n"), $utf8NoBom)
+    Write-Host "Generated third-party notices at: $NoticesPath"
+}

@@ -51,7 +51,13 @@ extern "C"
         HSBA_STAGE_WRITE_FILE = 15,       ///< Writing the output artefact
         HSBA_STAGE_EXPORT = 16,           ///< Packaging / Lua export in progress
         HSBA_STAGE_DONE = 17,             ///< Pipeline finished
-        HSBA_STAGE_CANCELLED = 18         ///< Pipeline stopped because cancellation was requested
+        HSBA_STAGE_CANCELLED = 18,        ///< Pipeline stopped because cancellation was requested
+        HSBA_STAGE_ALIGN = 19,            ///< Scan/target registration started (post-processing)
+        HSBA_STAGE_REMESH = 20,           ///< Point-cloud reconstruction into a mesh in progress
+        HSBA_STAGE_STOCK = 21,            ///< Machining stock / coating allowance computation
+        HSBA_STAGE_TOOLPATH = 22,         ///< Milling or spray tool-path generation in progress
+        HSBA_STAGE_ZONE = 23,             ///< Coating zone partitioning in progress
+        HSBA_STAGE_SPRAY = 24             ///< Spray/deposition path emission in progress
     } HsBaStage_t;
 
     /* ========================================================================
@@ -855,6 +861,187 @@ extern "C"
     typedef void (*HsBaCustomResultCallback)(HsBaCustomPipelineResult_t result, void* user_data);
 
     /* ========================================================================
+     *  Post-Processing Types (subtractive machining / coating of a printed part)
+     * ====================================================================== */
+
+    /**
+     * @brief Subtractive post-processing path strategies (C-compatible enum).
+     */
+    typedef enum HsBaMachineStrategy
+    {
+        HSBA_MACHINE_RING = 0,    ///< Concentric ring clearing (inward offsets of the layer contour)
+        HSBA_MACHINE_ZIGZAG = 1   ///< Zigzag pass clearing within the stock region
+    } HsBaMachineStrategy_t;
+
+    /**
+     * @brief Subtractive post-processing layering axis (C-compatible enum).
+     */
+    typedef enum HsBaMachineAxis
+    {
+        HSBA_MACHINE_AXIS_Z = 0,  ///< Slice perpendicular to Z (default build orientation)
+        HSBA_MACHINE_AXIS_X = 1,  ///< Slice perpendicular to X
+        HSBA_MACHINE_AXIS_Y = 2   ///< Slice perpendicular to Y
+    } HsBaMachineAxis_t;
+
+    /**
+     * @brief Coating post-processing modes (C-compatible enum).
+     */
+    typedef enum HsBaCoatingMode
+    {
+        HSBA_COAT_PAINT = 0,         ///< Paint / spray coating along the part surface
+        HSBA_COAT_PLATING = 1,       ///< Plating: the coat grows as a uniform shell offset
+        HSBA_COAT_INKJET_MASK = 2    ///< Inkjet colouring: per-layer zone masks, no geometry change
+    } HsBaCoatingMode_t;
+
+    /**
+     * @brief Subtractive (cut/Grind) post-processing pipeline configuration.
+     *
+     * The part is scanned after printing; the measured point cloud is rebuilt into a
+     * mesh, differenced against the target model to obtain the stock that must be
+     * removed, and the result is machined layer by layer. Both models may be supplied
+     * either as pool names (already loaded and published through HsBaPublishModel) or
+     * as file paths, which the pipeline loads on demand.
+     */
+    typedef struct HsBaMachinePipelineConfig
+    {
+        unsigned struct_size;  ///< See HsBaFdmPipelineConfig#struct_size.
+
+        /* Target Geometry */
+        const char* model_name;  ///< Final-part model pool name (wins over model_path, can be NULL)
+        const char* model_path;  ///< Final-part model file path (also the REST multipart binding field)
+
+        /* Scanned Geometry */
+        const char* scan_name;  ///< Measured point-cloud pool name (can be NULL)
+        const char* scan_path;  ///< Measured point-cloud file path, XYZ/VDB/PLY (can be NULL)
+
+        /* Machining Parameters */
+        float stock_allowance;    ///< Surface material left untouched after machining (mm)
+        float layer_height;       ///< Depth of cut per machining level (mm)
+        float cutter_diameter;    ///< Cutter/grinding tool diameter (mm)
+        float stepover;           ///< Radial distance between neighbouring passes (mm)
+        HsBaMachineStrategy_t strategy;  ///< In-layer removal strategy
+        HsBaMachineAxis_t axis;          ///< Leveling axis of the machining layers
+
+        /* Point-Cloud Preparation */
+        float voxel_size;   ///< Reconstruction/downsampling voxel edge (mm), 0 = estimate from bounds
+        int outlier_k;      ///< Statistical outlier neighbour count, 0 = keep every point
+
+        /* Output Configuration */
+        const char* output_path;             ///< Tool-path file (.nc/.gcode), NULL = derived from the model name
+        const char* post_process_lua_script; ///< Inline Lua text injecting CAM words (M3/M6/G43, ...); NULL = raw G-code
+
+        /* GUI Support (appended last; see the FDM config note) */
+        int capture_geometry;    ///< Store per-level outlines for preview (0=false, 1=true), default 0
+        const void* cancel_flag; ///< Pointer to a std::atomic<bool> cancellation request (NULL = not cancellable)
+    } HsBaMachinePipelineConfig_t;
+
+    /**
+     * @brief Subtractive post-processing pipeline result (C-compatible struct).
+     *
+     * Must call HsBaFreeMachinePipelineResult to release memory after use.
+     */
+    typedef struct HsBaMachinePipelineResult
+    {
+        int success;             ///< Success flag (0=false, 1=true)
+        int total_layers;        ///< Number of machining levels generated
+        char* output_path;       ///< Path of the written tool path (UTF-8, caller must free)
+        char* error_message;     ///< Error message (UTF-8, caller must free)
+        double elapsed_seconds;  ///< Elapsed time (seconds)
+        int scan_point_count;    ///< Points that took part in the reconstruction after filtering
+        float removed_volume;    ///< Planned removal volume (mm^3), 0 when nothing was computed
+        long long geometry_id;   ///< Snapshot id for HsBaGetLayerGeometry (0 = none)
+    } HsBaMachinePipelineResult_t;
+
+    /**
+     * @brief Machine progress callback function type.
+     * @param percent Progress percentage (0-100).
+     * @param stage Current stage description (UTF-8 string).
+     * @param user_data User-defined data pointer.
+     */
+    typedef void (*HsBaMachineProgressCallback)(int percent, const char* stage, void* user_data);
+
+    /**
+     * @brief Result callback for async machine pipeline.
+     *
+     * The struct is a borrowed snapshot owned by the job, which releases it and its malloc-held
+     * strings when the callback returns; the callback must not call HsBaFreeMachinePipelineResult.
+     */
+    typedef void (*HsBaMachineResultCallback)(HsBaMachinePipelineResult_t result, void* user_data);
+
+    /**
+     * @brief Coating (paint/plating) post-processing pipeline configuration.
+     *
+     * No material is removed: the part geometry only grows by the coat thickness
+     * (plating) or stays untouched (paint, inkjet). The output is a robot program for
+     * the spray gun plus, optionally, per-layer zone masks used by an inkjet head.
+     */
+    typedef struct HsBaCoatingPipelineConfig
+    {
+        unsigned struct_size;  ///< See HsBaFdmPipelineConfig#struct_size.
+
+        /* Part Geometry */
+        const char* model_name;  ///< Part model pool name (wins over model_path, can be NULL)
+        const char* model_path;  ///< Part model file path (also the REST multipart binding field)
+
+        /* Coating Parameters */
+        HsBaCoatingMode_t mode;  ///< Coating technique
+        float coat_thickness;    ///< Nominal coat thickness (mm), drives the plating shell offset
+        const char* zones_json;  ///< Zone table [{"name":..,"offset":..,"z_from":..,"z_to":..,"color":..,"tolerance":..}], NULL = one zone
+        const char* color_source_path;  ///< Coloured source mesh (.obj+.mtl or .ply) for zones that carry "color", NULL = zones are geometric only
+
+        /* Spray Path Parameters */
+        float spray_pitch;      ///< Distance between neighbouring gun passes (mm)
+        float spray_standoff;   ///< Nozzle distance from the surface (mm), added to the path offset
+        HsBaMachineAxis_t spray_axis;   ///< Approach axis of the gun paths (leveling axis of the coat layers)
+        int samples_per_turn;   ///< Surface-helix samples per revolution (>=3)
+        const char* robot_brand; ///< Target controller language: "ABB"/"KUKA"/"FANUC", NULL = ABB
+
+        /* Output Configuration */
+        const char* output_path;        ///< Robot program path, NULL = derived from the model name
+        int export_mask_images;         ///< Emit per-layer zone masks next to the program (0=false, 1=true)
+        const char* export_lua_script;  ///< Optional Lua export override (see the SLA/SLS export contract)
+
+        /* GUI Support (appended last; see the FDM config note) */
+        int capture_geometry;    ///< Store per-layer zone outlines for preview (0=false, 1=true), default 0
+        const void* cancel_flag; ///< Pointer to a std::atomic<bool> cancellation request (NULL = not cancellable)
+    } HsBaCoatingPipelineConfig_t;
+
+    /**
+     * @brief Coating post-processing pipeline result (C-compatible struct).
+     *
+     * Must call HsBaFreeCoatingPipelineResult to release memory after use.
+     */
+    typedef struct HsBaCoatingPipelineResult
+    {
+        int success;             ///< Success flag (0=false, 1=true)
+        int total_layers;        ///< Number of coating levels generated
+        char* output_path;       ///< Path of the written robot program (UTF-8, caller must free)
+        char* error_message;     ///< Error message (UTF-8, caller must free)
+        double elapsed_seconds;  ///< Elapsed time (seconds)
+        int zone_count;          ///< Zones the coating was partitioned into
+        float coat_volume;       ///< Coat volume budget (mm^3)
+        char* mask_dir;          ///< Directory holding the per-layer mask files (NULL when not exported)
+        long long geometry_id;   ///< Snapshot id for HsBaGetLayerGeometry (0 = none)
+        int color_channel_count; ///< Ink channels filled by coloured zones (0 = none), appended last
+    } HsBaCoatingPipelineResult_t;
+
+    /**
+     * @brief Coating progress callback function type.
+     * @param percent Progress percentage (0-100).
+     * @param stage Current stage description (UTF-8 string).
+     * @param user_data User-defined data pointer.
+     */
+    typedef void (*HsBaCoatingProgressCallback)(int percent, const char* stage, void* user_data);
+
+    /**
+     * @brief Result callback for async coating pipeline.
+     *
+     * The struct is a borrowed snapshot owned by the job, which releases it and its malloc-held
+     * strings when the callback returns; the callback must not call HsBaFreeCoatingPipelineResult.
+     */
+    typedef void (*HsBaCoatingResultCallback)(HsBaCoatingPipelineResult_t result, void* user_data);
+
+    /* ========================================================================
      *  Default config initializers (inline, no DLL dependency)
      * ====================================================================== */
 
@@ -1137,13 +1324,71 @@ extern "C"
         return cfg;
     }
 
+    /**
+     * @brief Initialize the subtractive post-processing config with default values.
+     * @return Default configuration struct (string fields are NULL).
+     */
+    static inline HsBaMachinePipelineConfig_t HsBaMachineConfigDefault(void)
+    {
+        HsBaMachinePipelineConfig_t cfg;
+        cfg.struct_size = sizeof(cfg);
+        cfg.model_name = 0;
+        cfg.model_path = 0;
+        cfg.scan_name = 0;
+        cfg.scan_path = 0;
+        cfg.stock_allowance = 0.2f;
+        cfg.layer_height = 0.3f;
+        cfg.cutter_diameter = 6.0f;
+        cfg.stepover = 2.0f;
+        cfg.strategy = HSBA_MACHINE_RING;
+        cfg.axis = HSBA_MACHINE_AXIS_Z;
+        cfg.voxel_size = 0.0f;
+        cfg.outlier_k = 0;
+        cfg.output_path = 0;
+        cfg.post_process_lua_script = 0;
+        cfg.capture_geometry = 0;
+        cfg.cancel_flag = 0;
+        return cfg;
+    }
+
+    /**
+     * @brief Initialize the coating post-processing config with default values.
+     * @return Default configuration struct (string fields are NULL).
+     */
+    static inline HsBaCoatingPipelineConfig_t HsBaCoatingConfigDefault(void)
+    {
+        HsBaCoatingPipelineConfig_t cfg;
+        cfg.struct_size = sizeof(cfg);
+        cfg.model_name = 0;
+        cfg.model_path = 0;
+        cfg.mode = HSBA_COAT_PAINT;
+        cfg.coat_thickness = 0.02f;
+        cfg.zones_json = 0;
+        cfg.color_source_path = 0;
+        cfg.spray_pitch = 4.0f;
+        cfg.spray_standoff = 20.0f;
+        cfg.spray_axis = HSBA_MACHINE_AXIS_Z;
+        cfg.samples_per_turn = 64;
+        cfg.robot_brand = 0;
+        cfg.output_path = 0;
+        cfg.export_mask_images = 1;
+        cfg.export_lua_script = 0;
+        cfg.capture_geometry = 0;
+        cfg.cancel_flag = 0;
+        return cfg;
+    }
+
     /* ========================================================================
      *  Param Store (process-parameter save/load) Types
      * ====================================================================== */
 
     /**
      * @brief Pipeline config kind, aligned one-to-one with PipelineConfigTag
-     *        (Fdm..FileTransfer) in fileoperator/param_reflect.hpp.
+     *        (Fdm..FileTransfer, Machine, Coating) in fileoperator/param_reflect.hpp.
+     *
+     * Kinds are appended only: restapi/pipeline_executor.cpp indexes its operation table
+     * positionally and asserts this order, so inserting a kind in the middle silently
+     * re-points every later kind at the wrong handler.
      */
     typedef enum HsBaPipelineKind
     {
@@ -1156,6 +1401,8 @@ extern "C"
         HSBA_PIPELINE_WAAM,          ///< WAAM pipeline
         HSBA_PIPELINE_CUSTOM,        ///< Custom Lua pipeline
         HSBA_PIPELINE_FILETRANSFER,  ///< File transfer pipeline
+        HSBA_PIPELINE_MACHINE,       ///< Subtractive post-processing (cut/grind) pipeline
+        HSBA_PIPELINE_COATING,       ///< Coating post-processing (paint/plating) pipeline
         HSBA_PIPELINE_KIND_COUNT     ///< Number of pipeline kinds
     } HsBaPipelineKind;
 

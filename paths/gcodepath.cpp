@@ -17,6 +17,7 @@
 #include "base/error.hpp"
 #include "base/parallel.hpp"
 #include "utils/LuaNewObject.hpp"
+#include "utils/LuaSandbox.hpp"
 
 namespace HsBa::Slicer
 {
@@ -382,6 +383,7 @@ std::string GCodePath::ToGCode(GCodeFirmware firmware) const
     {
         wall = GenerateContinuousWall();
     }
+    const bool wall_first = wall_placement_ == ContinuousWallPlacement::BeforeLayers;
 
     // Reserve exact capacity to avoid ostringstream's incremental growth.
     std::string header = GenerateHeader(firmware);
@@ -395,10 +397,17 @@ std::string GCodePath::ToGCode(GCodeFirmware firmware) const
     std::string out;
     out.reserve(total_size);
     out.append(header);
-    out.append(wall);
+    if (wall_first)
+    {
+        out.append(wall);
+    }
     for (const auto& s : bodies)
     {
         out.append(s);
+    }
+    if (!wall_first)
+    {
+        out.append(wall);
     }
     out.append(footer);
     return out;
@@ -432,7 +441,7 @@ std::string GCodePath::ToGCode(GCodeFirmware firmware, std::string_view script,
     {
         throw RuntimeError("Lua init failed");
     }
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}, script));
     if (lua_reg)
     {
         lua_reg(L.get());

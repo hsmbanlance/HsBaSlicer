@@ -12,6 +12,10 @@
 
 在 `vcpkg.json` 中通过顶层 `license` 为 `MIT`、外加 `license` 为 `GPL-3.0-or-later` 的 `copyleft` feature 来表达；该 feature 在 `windows | linux | osx | android` 平台默认启用，**CGAL、OpenCascade 仅作为该 feature 的依赖安装**，未启用时不会安装也不会链接。`libigl` 本身是所有非 UWP 平台的顶层依赖，**不启用任何特性**（仅 header-only core，根 `CMakeLists.txt` 无条件依赖它）；`copyleft` feature 只是在 CGAL 可用的平台上叠加 `libigl[cgal]` 特性（iOS 与游戏主机等无法使用 copyleft 的平台，始终使用无特性的 core 版 libigl）。构建的实际许可以在配置期生成到 `version.cpp`，并通过 `GetVersionInfo()` / `HsBaGetVersionJson()` 查询。
 
+`cgltf`（`MIT`，单文件，自身无依赖）同样是所有平台的顶层依赖，不影响许可证：它只充当上色流水线可选的 `.glb/.gltf` **颜色源**（见上色流水线文档）。该端口只安装头文件、不提供 config 包，因此根 `CMakeLists.txt` 用 `find_path` 定位，找到 `cgltf.h` 时定义 `USE_GLTF`；没有该头文件的构建仍支持 `.obj`/`.ply` 颜色源，而 .glb/.gltf 会像其他不支持的扩展名一样被同样的错误拒收。
+
+除 `copyleft` 之外还有一个默认 feature：`text-csg`（`windows | linux | osx`），它给 OpenCascade 叠上端口的 `tcl` 特性，即文本 CSG 桥接所驱动的 DRAW Test Harness。它单独成一个 feature，是因为该桥接在进程里就是一个完整的 Tcl 解释器：REST 服务构建会把它编译掉（只要 `HSBA_BUILD_REST_API=ON`，`HSBA_ENABLE_TEXT_CSG` 的 `AUTO` 就解为 `OFF`，见 REST API 说明），而完全不需要 CSG 文本的产品可以只剔掉这个 feature，连 Tcl 都不必编。保留 `copyleft` 而不开 `text-csg` 不改变任何许可证结论——OpenCascade 两种情况下都装。两个开关彼此独立、必须一致：vcpkg feature 决定 Tcl 是否**存在**，CMake 选项决定桥接是否**参与编译**；选项为 `ON` 而 feature 缺失时，配置阶段就会停下（见 `cadmodel/CMakeLists.txt`）。
+
 CMake 侧通过 `HSBA_COPL` 选项控制是否查找并链接 CGAL 与 OpenCascade（并定义 `USE_CGAL`/`USE_OCCT` 宏）。该选项为三态（默认 `AUTO`）：`AUTO` 时依次按 `VCPKG_MANIFEST_FEATURES` 环境变量、`VCPKG_MANIFEST_NO_DEFAULT_FEATURES` 环境变量、探测 CGAL/OpenCascade 是否已安装来判定（注意 vcpkg 的 default-features 不会出现在 `VCPKG_MANIFEST_FEATURES` 中，因此需依赖安装探测）；也可用 `-DHSBA_COPL=ON/OFF` 强制。如需以 MIT 许可构建，在配置前以环境变量关闭默认 feature，使 vcpkg 不安装 Copyleft 内核：
 
 ```powershell
@@ -60,9 +64,10 @@ cmake -B build --preset x64-release
 | boost-date-time | ✓ | ✓ | ✓ | ✓ | ✓ |
 | opencv | ✓ | ✓ | ✓ | ✓ | ✗ |
 | libigl (core) | ✓ | ✓ | ✓ | ✓ | ✓ |
+| cgltf（颜色源） | ✓ | ✓ | ✓ | ✓ | ✓ |
 | opencascade | ✓ | ✓ | ✓ | ✗ | ✗ |
 | sqlpp11 (MySQL/PG) | ✓ | ✓ | ✓ | ✗ | ✗ |
-| opencascade | ✓ | ✓ | ✓ | ✗ | ✗ |
+| openvdb | ✓ | ✓ | ✓ | ✗ | ✗ |
 
 ## 构建建议
 

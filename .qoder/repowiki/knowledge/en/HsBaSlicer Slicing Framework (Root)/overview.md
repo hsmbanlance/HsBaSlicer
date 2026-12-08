@@ -1,0 +1,1 @@
+CMake root of the HsBaSlicer C++20 slicing framework, wiring base/mesh/cad/pointcloud/path/support/fileoperator/proto/convert layers into LibHsBaSlicer, DllHsBaSlicer C ABI, a C++20 module wrapper, and optional REST server.

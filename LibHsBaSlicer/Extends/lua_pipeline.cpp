@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -37,6 +38,7 @@
 #include "support/LuaAdapter.hpp"
 #include "support/SupportConfig.hpp"
 #include "utils/LuaNewObject.hpp"
+#include "utils/LuaSandbox.hpp"
 
 namespace HsBa::Slicer
 {
@@ -102,6 +104,14 @@ bool GetBoolField(lua_State* L, int index, const char* name, bool def)
     if (t == LUA_TBOOLEAN)
     {
         v = lua_toboolean(L, -1) != 0;
+    }
+    else if (t == LUA_TNUMBER)
+    {
+        // The C ABI spells the very same fields as int 0/1 (HsBa*PipelineConfig_t), so a
+        // script that mirrors a native config table hands over numbers. Accepting only
+        // LUA_TBOOLEAN here dropped them without a word: use_convex_hull = 1 read back as
+        // the default 0 and the run silently took the other branch.
+        v = lua_tonumber(L, -1) != 0.0;
     }
     lua_pop(L, 1);
     return v;
@@ -258,8 +268,18 @@ int Lp_setOutputPath(lua_State* L)
 // HsBa.readFile(path) -> string|nil
 int Lp_readFile(lua_State* L)
 {
-    std::string const path = luaL_checkstring(L, 1);
-    std::ifstream const ifs(path, std::ios::binary);
+    // Deliberately a view rather than a string: this frame can leave through lua_error, and on POSIX a
+    // longjmp does not run destructors, so nothing here may own a buffer.
+    std::string_view const path = luaL_checkstring(L, 1);
+    // A confined run reads only inside its own directories plus the host preset roots. The refusal is an
+    // error and not nil, so a script learns that policy stopped it instead of hunting for a missing file.
+    if (!IsLuaPathAllowed(L, path, false))
+    {
+        return raise_lua_error_with_where(L, "readFile blocked by the Lua policy: '{}' is outside the readable "
+                                             "directories of this run",
+                                          path);
+    }
+    std::ifstream const ifs(std::string(path), std::ios::binary);
     if (!ifs)
     {
         lua_pushnil(L);
@@ -277,6 +297,14 @@ int Lp_writeFile(lua_State* L)
 {
     std::string_view const path = luaL_checkstring(L, 1);
     std::string_view const content = luaL_checkstring(L, 2);
+    // Write confinement is stricter than read: the host preset roots are not writable, so a script cannot
+    // replace a library it will load on the next run.
+    if (!IsLuaPathAllowed(L, path, true))
+    {
+        return raise_lua_error_with_where(L, "writeFile blocked by the Lua policy: '{}' is outside the writable "
+                                             "directories of this run",
+                                          path);
+    }
     {
         // the stream owns a file buffer that lua_error cannot destroy: it stays inside this scope
         std::ofstream ofs(std::string(path), std::ios::binary | std::ios::trunc);
@@ -308,6 +336,32 @@ int Lp_loadModel(lua_State* L)
     }
     lua_pushboolean(L, 1);
     return 1;
+}
+
+// HsBa.buildCsgModel(name, script[, shapeName]) -> true
+// script is OCCT DRAW Test Harness text (one command per line): the shape left in
+// the DRAW variable shapeName (default "result") becomes the pooled model.
+int Lp_buildCsgModel(lua_State* L)
+{
+    // Gated on the capability the script actually needs (the DRAW bridge), not merely on the
+    // CAD kernel: without it BuildCsgModel only throws NotSupportedError later on, which would
+    // end the whole pipeline instead of raising a catchable Lua error here.
+#ifdef USE_OCCT_DRAW
+    std::string_view const name = luaL_checkstring(L, 1);
+    std::string_view const script = luaL_checkstring(L, 2);
+    std::string_view const shapeName = luaL_optstring(L, 3, "");
+    // BuildCsgModel reports failures by throwing and never returns null, so the branch below
+    // is a safety net. Keeping the model in the condition instead of a named local leaves this
+    // frame with nothing to destruct, whichever way it is exited.
+    if (!BuildCsgModel(std::string(name), script, shapeName))
+    {
+        return raise_lua_error_with_where(L, "Failed to build model '{}' from CSG script", name);
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+#else
+    return raise_lua_error_with_where(L, "CSG scripts need the OCCT DRAW Test Harness, which is not in this build");
+#endif
 }
 
 // HsBa.modelInfo(name) -> {bbox_min={x,y,z}, bbox_max={x,y,z}, volume, layerHeight, firstLayerHeight}
@@ -841,6 +895,7 @@ const luaL_Reg hsba_ops[] = {
     {.name = "readFile", .func = Lp_readFile},
     {.name = "writeFile", .func = Lp_writeFile},
     {.name = "loadModel", .func = Lp_loadModel},
+    {.name = "buildCsgModel", .func = Lp_buildCsgModel},
     {.name = "modelInfo", .func = Lp_modelInfo},
     {.name = "translateModel", .func = Lp_translateModel},
     {.name = "rotateModel", .func = Lp_rotateModel},
@@ -905,12 +960,35 @@ bool RunLuaSource(lua_State* L, std::string_view source, std::string_view chunk_
     return true;
 }
 
+// The directory holding a file named by the context, empty when the context does not name one. Used to
+// scope a confined run's file access to the places the job itself was given.
+std::string ParentDirOf(std::string_view path)
+{
+    if (path.empty())
+    {
+        return {};
+    }
+    const std::filesystem::path parent = std::filesystem::path(std::string(path)).parent_path();
+    return parent.empty() ? std::string{} : parent.string();
+}
+
 }  // namespace
 
 HSBA_SLICER_LIB_API void SetupLuaPipelineEnvironment(lua_State* L, LuaPipelineContext& ctx, LuaPipelineOutput* out,
                                                      void* run_state)
 {
-    luaL_openlibs(L);
+    // The inline prelude and the script file execute in one state, so the weaker of the two sources decides:
+    // a caller cannot buy full libraries for its own text by also naming a host preset path.
+    const LuaTrust trust = ClassifyLuaTrust(ctx.script_file, ctx.script);
+    OpenStdLibs(L, trust);
+
+    // The directories this job was handed are the ones a confined run may touch: the per-job upload
+    // directory the server bound to model_path, and wherever the caller declared the output goes (the job
+    // already writes there through C++, so the script gains nothing the run did not have). The script file's
+    // own directory stays out of the list: an uploaded script is read by C++ above, and granting it would
+    // let a run write back over the upload pool.
+    AddLuaFsScope(L, ParentDirOf(ctx.output_path));
+    AddLuaFsScope(L, ParentDirOf(ctx.model_path));
 
     // Make sure the common AnyObject registrar is present in the pools before
     // consuming them (same contract as the built-in pipelines).
@@ -935,17 +1013,23 @@ HSBA_SLICER_LIB_API void SetupLuaPipelineEnvironment(lua_State* L, LuaPipelineCo
     RegisterLuaPathOptimizeFunctions(L);
     RegisterLuaZipper(L);
     Cipher::RegisterLuaCipher(L);
-    RegisterLuaSQLiteAdapter(L);
-    RegisterLuaParamStore(L);
 #ifdef HSBA_USE_BIT7Z
     RegisterLuaBit7zZipper(L);
 #endif
+    // A confined script gets no database surface at all. The adapters are skipped instead of merely hidden:
+    // registering a global a script cannot reach would only cost the export tables, and skipping keeps the
+    // whole query path out of reach (the host already has /api/params for the same data).
+    if (!LuaPolicyBlocked(HSBA_LUA_R_DB, trust))
+    {
+        RegisterLuaSQLiteAdapter(L);
+        RegisterLuaParamStore(L);
 #ifdef HSBA_USE_MYSQL
-    RegisterLuaMySQLAdapter(L);
+        RegisterLuaMySQLAdapter(L);
 #endif
 #ifdef HSBA_USE_PGSQL
-    RegisterLuaPostgreSQLAdapter(L);
+        RegisterLuaPostgreSQLAdapter(L);
 #endif
+    }
 
     // Bind the run state to the registry (the state must outlive the Lua
     // state; the caller owns its storage).
@@ -1047,6 +1131,57 @@ HSBA_SLICER_LIB_API LuaPipelineOutput RunLuaPipeline(const LuaPipelineContext& c
     }
 
     return out;
+}
+
+int SetLuaPipelinePolicy(const char* policy, const char* preset_dirs)
+{
+    if (policy != nullptr && *policy != '\0')
+    {
+        const int flags = ParseLuaPolicyName(policy);
+        if (flags < 0)
+        {
+            return -1;
+        }
+        // Replace the flags and keep the registered preset directories: the string form of SetLuaPolicy
+        // installs the list it parses, so the current one has to be carried over explicitly.
+        SetLuaPolicy(flags, GetLuaPresetDirs());
+    }
+    if (preset_dirs != nullptr && *preset_dirs != '\0')
+    {
+        SetLuaPolicy(GetLuaPolicyFlags(), preset_dirs);
+    }
+    return 0;
+}
+
+int GetLuaPipelinePolicyFlags()
+{
+    return GetLuaPolicyFlags();
+}
+
+const char* GetLuaPipelinePolicyName()
+{
+    return LuaPolicyName(GetLuaPolicyFlags());
+}
+
+int GetLuaPipelinePresetDirCount()
+{
+    return static_cast<int>(GetLuaPresetDirs().size());
+}
+
+void AddLuaPipelinePresetDir(const char* dir)
+{
+    if (dir != nullptr && *dir != '\0')
+    {
+        AddLuaPresetDir(dir);
+    }
+}
+
+void AddLuaPipelineDeniedDir(const char* dir)
+{
+    if (dir != nullptr && *dir != '\0')
+    {
+        AddLuaDeniedDir(dir);
+    }
 }
 
 }  // namespace HsBa::Slicer

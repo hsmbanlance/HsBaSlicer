@@ -44,9 +44,13 @@ LibHsBaSlicer  ← C++ 静态库：预处理 / 切片 / 支撑 / 填充 / 路径
 | `lom_pipeline.h` | LOM 叠层实体全流程接口 |
 | `tdp_pipeline.h` | 3DP 粘结剂喷射全流程接口 |
 | `waam_pipeline.h` | WAAM 电弧增材（机器人）全流程接口 |
+| `machine_pipeline.h` | 切削磨后处理全流程接口（点云配准 → 余量 → 2.5D 刀路） |
+| `coating_pipeline.h` | 上色镀层后处理全流程接口（分区 → 随形枪路 → 机器人程序 / 掩膜图） |
 | `file_transfer_pipeline.h` | 文件传输流水线接口（同步/异步） |
 | `param_store_pipeline.h` | 工艺参数存储流水线接口（写入/读取） |
+| `config_json_pipeline.h` | 反射驱动的 PipelineConfig ↔ JSON 编解码（默认 JSON、编码、解码） |
 | `custom_pipeline.h` | 自定义 Lua 流水线接口（同步/异步） |
+| `lua_policy.h` | Lua 受限策略接口（宿主侧开关、预设目录豁免、能力查询） |
 | `pipeline_convert.h` | Proto 序列化字节 ↔ C 结构体转换 |
 | `lua_register.h` | Lua 扩展函数注册接口（2D/3D/File/事件回调） |
 | `event_source_register.h` | C++ 事件源注册接口（Zipper 进度 / DB 事件） |
@@ -93,6 +97,48 @@ int HsBaScaleModel(const char* name, float sx, float sy, float sz);            /
 ```c
 int HsBaGetModelInfo(const char* name, float out_bbox_min[3], float out_bbox_max[3], float* out_volume);
 ```
+
+#### 三角网格导出
+
+```c
+typedef struct HsBaModelTriangles
+{
+    int          vertex_count;   // 存储的顶点数
+    const float* xyz;            // 展平交错坐标，长度 3 * vertex_count，持有 malloc 块
+    int          face_count;     // 存储的三角面片数
+    const int*   indices;        // 展平 0 基顶点索引，长度 3 * face_count，位于同一块内
+} HsBaModelTriangles_t;
+
+int  HsBaGetModelTriangles(const char* name, HsBaModelTriangles_t* out);
+void HsBaFreeModelTriangles(HsBaModelTriangles_t* tris);   // NULL 或已释放：无操作
+```
+
+两个数组都位于从 `xyz` 开始、由单个 `malloc` 分配的块内，所有权契约与 `HsBaLayerGeometry_t` 相同：切勿单独 `free` 数组；只调用一次 `HsBaFreeModelTriangles`。即使面片区为空，也会返回块内一个有效（共享）地址而非 NULL，因此无网格模型导出成功且两个计数均为 0。网格模型返回其存储的三角面片；BRep 模型（STEP / IGES / BREP、文本 CSG）按需离散化，数量取决于内核的偏差设置。
+
+#### 文本 CSG（OCCT DRAW）
+
+当 OpenCASCADE 携带其 Draw 模块构建时（vcpkg 特性 `text-csg`，它叠加端口的 `opencascade[tcl]`），可用一段*文本* CSG 脚本来定义 B-Rep 模型，而不必依赖文件。脚本不受沙箱限制：解释器是完整的 Tcl，因此只应传入可信来源的脚本。这也是 REST 服务构建把该特性编译掉的原因——`HSBA_BUILD_REST_API=ON` 时 `HSBA_ENABLE_TEXT_CSG` 的默认值 `AUTO` 会解为 `OFF`，因为请求体不是可信来源。两种情况下 `HsBaTextCsgAvailable()` 都能报告当前的构建状态。
+
+```c
+int   HsBaTextCsgAvailable(void);                              // 返回 1 表示 HsBaBuildCsgModel 可用
+void* HsBaBuildCsgModel(const char* name, const char* script, const char* shape_name,
+                        char* error_out, int error_cap);      // 不透明句柄，失败返回 NULL
+```
+
+`script` 是 DRAW Test Harness 文本，一行一条命令：图元（`box`、`wedge`、`pcylinder`、`pcone`、`psphere`、`ptorus`）、变换（`ttranslate`、`trotate`、`tscale` 等）、工具命令（`compound`、`explode`、`checkshape`、`vprops` 等）以及布尔（`bcut`、`bfuse`、`bcommon`、`bsection`、`bop*`）；Tcl 的 `set` / `expr` 用于参数代入。构建出的模型随后可像从文件加载的模型一样被变换、查询和切片。
+
+与仅返回 NULL 的布尔辅助函数不同，`HsBaBuildCsgModel` 总是把一个以 NUL 结尾的 UTF-8 原因写入 `error_out`（成功时为空），因此一次打印即可覆盖两种结果。`error_out` 为 NULL 或 `error_cap = 0` 时跳过写消息。已存在的 `name` 会被报为失败而非静默替换。
+
+#### 跨线程发布
+
+模型池是**线程局部**的，而流水线协程在执行器线程上运行各阶段，因此在调用方线程构建或加载的模型按名字对 `HsBaRun*Pipeline` 不可见，除非先发布。`HsBaPublishModel(name)` 以同一名字持有一份进程级引用；此后查询、变换、三角导出和流水线共享同一个实例。
+
+```c
+int HsBaPublishModel(const char* name);     // 存在（本线程或已发布）时返回 1
+int HsBaUnpublishModel(const char* name);   // 丢弃了一份已发布副本时返回 1
+```
+
+`HsBaRemoveModel` 会同时删除调用方线程池条目与已发布副本。并发发布相互覆盖：最后发布者持有的实例被共享。
 
 #### 高级操作（需要 CGAL/OCCT）
 
@@ -451,7 +497,7 @@ void HsBaFreeParamStoreResult(HsBaParamStoreResult_t* result);
 
 | 参数 | 说明 |
 | --- | --- |
-| `kind` | 配置类型 `HsBaPipelineKind`（FDM/SLA/SLS/SLM/LOM/TDP/WAAM/CUSTOM/FILETRANSFER），须与 `config` 指向的结构体一致 |
+| `kind` | 配置类型 `HsBaPipelineKind`（FDM/SLA/SLS/SLM/LOM/TDP/WAAM/CUSTOM/FILETRANSFER/MACHINE/COATING），须与 `config` 指向的结构体一致 |
 | `table` | 目标表名；传 `NULL` 或 `""` 时按 `kind` 派生默认表名（如 `hsba_param_fdm`） |
 | `key` | 业务唯一键（如模板名），不可为 `NULL` |
 | `config` / `out_config` | 指向对应的 `HsBa*PipelineConfig_t` 结构体；读取前建议先用 `HsBa*ConfigDefault()` 初始化 |
@@ -468,6 +514,41 @@ void HsBaFreeParamStoreResult(HsBaParamStoreResult_t* result);
 > **字符串所有权**：`HsBaLoadPipelineParams` 回填到 `out_config` 内的 `const char*` 字段由库 `malloc` 分配，`NULL` 字段保持 `NULL`；在复用或丢弃该结构体前必须调用 `HsBaFreeLoadedPipelineConfig(kind, &cfg)` 释放。`error_message` 独立由 `HsBaFreeParamStoreResult` 释放。
 
 > **后端可用性**：MySQL/PostgreSQL 分支在编译时受 `HSBA_USE_MYSQL` / `HSBA_USE_PGSQL` 控制；未编译进时对应后端调用返回 `success=0` 并给出错误信息，不会崩溃。
+
+### 配置 JSON 流水线
+
+把 REST 服务器（`restapi/config_bridge`）所使用的同一种反射驱动 PipelineConfig ↔ JSON 编解码以进程内 C 导出的形式暴露出来，使直接链接核心的 GUI 宿主无需 HTTP 往返即可构建配置编辑器。字段名/类型/默认值的元数据来自共享的 `param_reflect` `TypeInfo::fields` 表，并经由 `param_convert`（`FieldToAny` / `AnyToField`）收敛每个字段；只有三种被反射的种类（`const char*`、double/float、int/int64_t/enum）出现在 JSON 中。下文的 wire 级 Proto 转换器保持不变，本节是一条并列的 JSON 路径。
+
+```c
+// 1) 某工艺种类的默认 JSON，等同于 freshly initialized HsBa*ConfigDefault() 结构体
+const char* HsBaGetDefaultConfigJson(HsBaPipelineKind kind);
+
+// 2) 把调用方持有的配置结构体序列化为美化 JSON
+const char* HsBaConfigToJson(HsBaPipelineKind kind, const void* cfg);
+
+// 3) 把一个 JSON 对象解码进已存在的结构体（须预先初始化，使 const char* 字段起始为 NULL）
+//    成功返回 1，无效 kind、NULL 指针或畸形 JSON 返回 0
+int HsBaConfigFromJson(HsBaPipelineKind kind, const char* json, void* cfg);
+```
+
+> **字符串所有权**：`HsBaGetDefaultConfigJson` / `HsBaConfigToJson` 返回库持有的指针，仅在同线程下次调用同一函数前有效，调用方**不得**释放。`HsBaConfigFromJson` 用 `std::malloc` 把 JSON 提供的字符串写入 `cfg`；在丢弃或复用 `cfg` 前，须用 `HsBaFreeLoadedPipelineConfig` 释放（与 `HsBaLoadPipelineParams` 同一契约）。
+
+```c
+HsBaFdmPipelineConfig_t cfg = HsBaFdmConfigDefault();
+const char* defaults = HsBaGetDefaultConfigJson(HSBA_PIPELINE_FDM);  // 不要 free
+printf("%s\n", defaults);
+
+cfg.layer_height = 0.2f;
+const char* json = HsBaConfigToJson(HSBA_PIPELINE_FDM, &cfg);        // 不要 free
+
+HsBaFdmPipelineConfig_t out = HsBaFdmConfigDefault();
+if (HsBaConfigFromJson(HSBA_PIPELINE_FDM, json, &out)) {
+    // 使用 out.layer_height / out.model_name ...
+    HsBaFreeLoadedPipelineConfig(HSBA_PIPELINE_FDM, &out);
+}
+```
+
+底层 Lib 函数位于 `LibHsBaSlicer/ParamStore/config_json_ops.hpp`（`DefaultConfigJson` / `ConfigToJson` / `ConfigFromJson`）；上述 Dll 入口点仅在 C ABI 与原生 `std::string` 返回类型之间做转换。C++ 接口参见 [LibHsBaSlicer 文档](../LibHsBaSlicer/README.md)。
 
 #### 调用示例
 
@@ -528,13 +609,15 @@ void HsBaFreeCustomPipelineResult(HsBaCustomPipelineResult_t* result);
 
 注入的全局变量：`HsBa`（算子表）、`model_name`、`model_path`、`output_path`、`pipeline_config`、`pipeline_entry`；同时可用项目注册池中的 `PolygonOperations`、`Support`、`PolygonFill`、`PathOptimize`、`Zipper`、`Cipher`、`SQLiteAdapter` 等库。
 
+> 宿主若已通过 [`lua_policy.h`](#lua-受限策略预设脚本豁免) 收紧了进程，那么 `pipeline_lua_source`（内联文本）与不在预设目录内的 `pipeline_lua_script` 会跑在受限环境里：部分标准库、部分 `HsBa` 文件类算子与数据库/加载器注册会缺席或受限。不调策略接口时（单机 DLL 的全部历史行为）环境仍是全开的。
+
 `HsBa` 算子（坐标单位为 mm）：
 
 | 分组 | 算子 |
 | --- | --- |
 | 回报 | `progress(pct[, stage])`、`setLayers(n)`、`setOutputPath(path)` |
 | 文件 | `readFile(path)`、`writeFile(path, content)` |
-| 模型 | `loadModel(n, path)`、`modelInfo(n)`、`translateModel`、`rotateModel`、`scaleModel`、`removeModel`、`modelNames` |
+| 模型 | `loadModel(n, path)`、`buildCsgModel(n, script[, shape])`、`modelInfo(n)`、`translateModel`、`rotateModel`、`scaleModel`、`removeModel`、`modelNames` |
 | 切片 | `layerCount(n, lh, flh)`、`layerZ(i, lh, flh)`、`slice(n, z)`、`sliceUnsafe(n, z)`、`toInt`、`toDouble` |
 | 工艺 | `fill(polys[, cfg])`、`fdmSupport(layers, cfg)`、`slaSupport(layers, cfg)`、`floor(bottom, cfg)` |
 | 输出 | `toGcode(layers, cfg)`、`saveSlaPackage(tbl)`、`saveSlsPackage(tbl)`、`renderImage(polys, w, h, path)` |
@@ -564,6 +647,77 @@ HsBaFreeCustomPipelineResult(&r);
 ```
 
 流水线定义本身（阶段顺序、算子组合）仍留在 Lua 脚本里，Proto 只负责运送脚本路径 / 内联源码与模型、输出等入参；因此 `custom_pipe_config` 字段比 FDM/SLA/SLS 少得多。内联源码字段 `pipeline_lua_source` 可以携带整条流水线，实现“无文件部署”。
+
+### 切削磨后处理流水线
+
+减材后处理：把打印件扫描结果与目标 CAD 比对，推出需磨除的材料带，逐层生成 2.5D 刀路。阶段逻辑在 `LibHsBaSlicer/Pipeline/machine_pipeline.hpp`，详见 **[machine_pipeline.md](./machine_pipeline.md)**。
+
+```c
+HsBaMachinePipelineConfig_t HsBaCreateDefaultMachineConfig(void);
+
+HsBaMachinePipelineResult_t HsBaRunMachinePipeline(const HsBaMachinePipelineConfig_t* config,
+                                                   HsBaMachineProgressCallback callback, void* user_data);
+
+void HsBaRunMachinePipelineAsync(const HsBaMachinePipelineConfig_t* config,
+                                 HsBaMachineProgressCallback callback, void* user_data,
+                                 HsBaMachineResultCallback result_callback, void* result_user_data);
+
+void HsBaFreeMachinePipelineResult(HsBaMachinePipelineResult_t* result);
+```
+
+#### 配置字段
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `model_name` / `model_path` | NULL | 目标（成品）模型池名 / 文件，池名优先；`model_path` 也是 REST 上传落点 |
+| `scan_name` / `scan_path` | NULL | 实测点云池名 / 文件（XYZ/VDB/PLY）；不给则只磨名义余量 |
+| `stock_allowance` | 0.2 | 磨完保留的表面余量 (mm) |
+| `layer_height` | 0.3 | 每层切深 (mm)，磨削无首层特例 |
+| `cutter_diameter` / `stepover` | 6.0 / 2.0 | 刀直径 / 行距 (mm)，行距夹到≤刀半径 |
+| `strategy` | `HSBA_MACHINE_RING` | RING（向内环切）/ ZIGZAG（45° 往复） |
+| `axis` | `HSBA_MACHINE_AXIS_Z` | 分层法向 Z / X / Y |
+| `voxel_size` / `outlier_k` | 0.0 / 0 | 重建体素边长（0 = 自动估计）/ 离群剔除邻居数（0 = 不剔） |
+| `output_path` | NULL | 刀路文件（.nc/.gcode），NULL 时取 `<model_name>_machine.nc` |
+| `post_process_lua_script` | NULL | **内联 Lua 脚本文本**，注入 M3/M5/M6/G43 等 CAM 语义 |
+
+> 结果里的 `scan_point_count` / `removed_volume` 描述本次计划，`output_path` 是刀路文件（非 `export_path`）。
+> 无点云后端的构建（`HSBA_COPL=OFF` 或缺 OpenVDB）仍可序列化与提交，只在真正给了点云时返回 NotSupported 类错误。
+
+### 上色镀层后处理流水线
+
+非减材后处理：零件按高度分区，生成随形连续枪路与可选的逐层区域掩膜图；区域可指名颜色，此时颜色源（.obj+MTL / .ply）里的面颜色会被拆成每通道一套掩膜图。阶段逻辑在 `LibHsBaSlicer/Pipeline/coating_pipeline.hpp`，详见 **[coating_pipeline.md](./coating_pipeline.md)**。
+
+```c
+HsBaCoatingPipelineConfig_t HsBaCreateDefaultCoatingConfig(void);
+
+HsBaCoatingPipelineResult_t HsBaRunCoatingPipeline(const HsBaCoatingPipelineConfig_t* config,
+                                                   HsBaCoatingProgressCallback callback, void* user_data);
+
+void HsBaRunCoatingPipelineAsync(const HsBaCoatingPipelineConfig_t* config,
+                                 HsBaCoatingProgressCallback callback, void* user_data,
+                                 HsBaCoatingResultCallback result_callback, void* result_user_data);
+
+void HsBaFreeCoatingPipelineResult(HsBaCoatingPipelineResult_t* result);
+```
+
+#### 配置字段
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `model_name` / `model_path` | NULL | 零件模型池名 / 文件，池名优先 |
+| `mode` | `HSBA_COAT_PAINT` | PAINT（喷漆）/ PLATING（镀层，轮廓按厚度增长）/ INKJET_MASK（喷墨，强制出掩膜图） |
+| `coat_thickness` | 0.02 | 名义镀层厚度 (mm) |
+| `zones_json` | NULL | `[{"name":..,"offset":..,"z_from":..,"z_to":..,"color":..}]`；NULL = 全区，坏条目只跳过 |
+| `color_source_path` | NULL | 颜色源（.obj 需同目录 .mtl、带色的 .ply，装了 cgltf 时还可 .glb/.gltf）；NULL 时回落 `model_path` |
+| `spray_pitch` / `spray_standoff` | 4.0 / 20.0 | 枪路高度间距 / 喷距 (mm) |
+| `spray_axis` | `HSBA_MACHINE_AXIS_Z` | 枪体接近轴 Z / X / Y |
+| `samples_per_turn` | 64 | 每圈重采样点数（≥ 3） |
+| `robot_brand` | NULL | `ABB` / `KUKA` / `FANUC`（大小写不敏感），无法识别回落 ABB |
+| `output_path` | NULL | 机器人程序路径，NULL 时取 `<model_name>_coating.txt` |
+| `export_mask_images` | 1 | 1 = 在程序旁的 `<名>_masks/` 逐层写 `layer_%04d.png` |
+| `export_lua_script` | NULL | Lua 导出脚本**文件路径**，需定义 `export_coating()` |
+
+> 结果的 `zone_count` / `coat_volume` / `mask_dir` 分别给出生效分区数、镀层体积预算与掩膜图目录；未出掩膜图时 `mask_dir` 为 `NULL`。`color_channel_count` 给出写在 `mask_dir` 下的分色通道数（无颜色时为 0）。
 
 ### Proto 序列化转换
 
@@ -618,6 +772,18 @@ int HsBaFileTransferConfigToProtoBytes(const HsBaFileTransferPipelineConfig_t* c
 int HsBaFileTransferResultFromProtoBytes(const void* proto_data, int proto_size, HsBaFileTransferPipelineResult_t* result);
 int HsBaFileTransferResultToProtoBytes(const HsBaFileTransferPipelineResult_t* result, void** out_data, int* out_size);
 
+// 切削磨后处理
+int HsBaMachineConfigFromProtoBytes(const void* proto_data, int proto_size, HsBaMachinePipelineConfig_t* config);
+int HsBaMachineConfigToProtoBytes(const HsBaMachinePipelineConfig_t* config, void** out_data, int* out_size);
+int HsBaMachineResultFromProtoBytes(const void* proto_data, int proto_size, HsBaMachinePipelineResult_t* result);
+int HsBaMachineResultToProtoBytes(const HsBaMachinePipelineResult_t* result, void** out_data, int* out_size);
+
+// 上色镀层后处理
+int HsBaCoatingConfigFromProtoBytes(const void* proto_data, int proto_size, HsBaCoatingPipelineConfig_t* config);
+int HsBaCoatingConfigToProtoBytes(const HsBaCoatingPipelineConfig_t* config, void** out_data, int* out_size);
+int HsBaCoatingResultFromProtoBytes(const void* proto_data, int proto_size, HsBaCoatingPipelineResult_t* result);
+int HsBaCoatingResultToProtoBytes(const HsBaCoatingPipelineResult_t* result, void** out_data, int* out_size);
+
 // Custom Lua 流水线
 int HsBaCustomConfigFromProtoBytes(const void* proto_data, int proto_size, HsBaCustomPipelineConfig_t* config);
 int HsBaCustomConfigToProtoBytes(const HsBaCustomPipelineConfig_t* config, void** out_data, int* out_size);
@@ -634,9 +800,11 @@ void HsBaFreeTdpConfigStrings(HsBaTdpPipelineConfig_t* config);
 void HsBaFreeWaamConfigStrings(HsBaWaamPipelineConfig_t* config);
 void HsBaFreeFileTransferConfigStrings(HsBaFileTransferPipelineConfig_t* config);
 void HsBaFreeCustomConfigStrings(HsBaCustomPipelineConfig_t* config);
+void HsBaFreeMachineConfigStrings(HsBaMachinePipelineConfig_t* config);
+void HsBaFreeCoatingConfigStrings(HsBaCoatingPipelineConfig_t* config);
 ```
 
-> Proto 消息定义位于 `proto/` 目录（`fdm_pipeline.proto`、`sla_pipeline.proto`、`sls_pipeline.proto`、`slm_pipeline.proto`、`lom_pipeline.proto`、`tdp_pipeline.proto`、`waam_pipeline.proto`、`file_transfer_pipeline.proto`、`custom_pipeline.proto`），支持 C++/C#/Java/Python/PHP 多语言输出。
+> Proto 消息定义位于 `proto/` 目录（`fdm_pipeline.proto`、`sla_pipeline.proto`、`sls_pipeline.proto`、`slm_pipeline.proto`、`lom_pipeline.proto`、`tdp_pipeline.proto`、`waam_pipeline.proto`、`file_transfer_pipeline.proto`、`custom_pipeline.proto`、`machine_pipeline.proto`、`coating_pipeline.proto`），支持 C++/C#/Java/Python/PHP 多语言输出。
 >
 > `HsBaCustomResultFromProtoBytes` 得到的结果字符串同样由 `malloc` 分配，请使用 `HsBaFreeCustomPipelineResult()` 释放（Custom 没有单独的 ResultStrings 释放函数）。
 >
@@ -682,6 +850,46 @@ static void register_my_functions(lua_State* L) {
 int main(void) {
     initialize();
     HsBaAdd3DFunction(register_my_functions);  // 注册到切片/支撑阶段
+    // ... 运行流水线
+    return 0;
+}
+```
+
+### Lua 受限策略（预设脚本豁免）
+
+脚本来源不可信的宿主（REST 服务是最典型的一个）可以在启动时收紧 Lua 环境；单机 DLL 消费者不调用这组函数就保持历史行为，策略默认 `HSBA_LUA_POLICY_NONE` = 全开。策略**刻意不是**配置字段：`HsBaCustomPipelineConfig_t` 里没有它，请求体也无法影响它，只有宿主进程能设置。
+
+```c
+int         HsBaSetLuaPolicy(const char* policy, const char* preset_dirs);  // 0 接受，-1 档名无法识别
+void        HsBaAddLuaPresetDir(const char* dir);      // 追加一个预设（可信）脚本目录
+void        HsBaAddLuaDeniedDir(const char* dir);      // 标记一个永不可信的目录
+int         HsBaGetLuaPolicyFlags(void);               // 当前位图
+const char* HsBaGetLuaPolicyName(void);                // "open" / "standard" / "strict" / "custom"
+int         HsBaGetLuaPresetDirCount(void);            // 预设目录数量
+```
+
+| 位 | 值 | 对不可信脚本屏蔽的内容 |
+| --- | --- | --- |
+| `HSBA_LUA_POLICY_STD` | 1 | 不开 `os`/`io`/`debug`/`package`；`load`/`loadfile`/`dofile` 来自 `base`，一并置空 |
+| `HSBA_LUA_POLICY_FS` | 2 | `HsBa.readFile`/`writeFile` 限定在本次运行登记的目录 |
+| `HSBA_LUA_POLICY_PACK` | 4 | `Zipper`/`Bit7zZipper` 的 `AddFile`/`Save` 同域限制 |
+| `HSBA_LUA_POLICY_DB` | 8 | 不注册 SQLite/MySQL/PostgreSQL 适配器与 `ParamStore` |
+| `HSBA_LUA_POLICY_DLL` | 16 | 不注册运行时 `DllLoader`（与编译期 `HSBA_NO_DLL_LOADER` 互补） |
+
+`policy` 可取 `"open"` / `"standard"`（STD|FS|PACK，REST 默认档）/ `"strict"`（再加 DB|DLL），或上表位值的十进制字符串；NULL/"" 表示不改动位图。`preset_dirs` 是 `;` 分隔的**替换**语义，NULL/"" 保留现有列表，要追加请改用 `HsBaAddLuaPresetDir()`。返回 `-1` 时策略与列表都不变，调用方应当把它当作配置错误而不是忽略。
+
+策略只作用于来源不可信的脚本：落在预设目录内的路径保持全功能，`pipeline_lua_source` 永远不可信，且与同一次运行的脚本路径共用一个 `lua_State`——取较弱者。判定规则、文件域边界与「这不构成沙箱」的说明见 [restapi/README.md 的 Lua 受限策略](../restapi/README.md#lua-受限策略) 与 [lua_pipeline_api.md 的受限运行环境](../lua_pipeline_api.md#受限运行环境)。
+
+> **状态归属**：策略存放在创建 `lua_State` 的那个二进制镜像里。默认 `BUILD_SHARED_LIBS=ON` 时 Lua 环境全部在 `LibHsBaSlicer.dll` 内创建，因此这组 C ABI 只是转发层，实际写进 `LibHsBaSlicer` 导出的 `HsBa::Slicer::SetLuaPipelinePolicy()` 等桥接函数（见 [LibHsBaSlicer 模块](../LibHsBaSlicer/README.md)）；`BUILD_SHARED_LIBS=OFF` 时退化为同镜像直调。宿主不必关心这层转发，但必须在同一个进程里、任何流水线跑起来**之前**完成设置——已经在跑的 state 不会回头取新值。
+
+```c
+#include "initialize.h"
+#include "lua_policy.h"
+
+int main(void) {
+    initialize();
+    if (HsBaSetLuaPolicy("standard", "C:\\HsBa\\presets") != 0) { /* 配置错误，停下 */ }
+    HsBaAddLuaDeniedDir("D:\\rest\\upload");   // 上传目录永不是预设根
     // ... 运行流水线
     return 0;
 }
@@ -776,7 +984,7 @@ typedef void (*HsBaResultCallback)(HsBaFdmPipelineResult_t result, void* user_da
 2. 结果结构体中的 `gcode_content` / `export_path`（WAAM 为 `output_path`）/ `error_message` 由库内部分配，**必须**调用对应的 `HsBaFree*PipelineResult()` 释放；
 3. 版本字符串必须用 `HsBaFreeVersionString()` 释放；
 4. 模型句柄（`HsBaLoadModel` / `HsBaGetModel` / `HsBaBoolean*` / `HsBaThickSolidModel` 返回的 `void*`）必须用 `HsBaReleaseModelHandle()` 释放引用；
-5. `pipeline_types.h` 还提供无 DLL 依赖的内联初始化器 `HsBaFdmConfigDefault()` / `HsBaSlaConfigDefault()` / `HsBaSlsConfigDefault()` / `HsBaSlmConfigDefault()` / `HsBaLomConfigDefault()` / `HsBaTdpConfigDefault()` / `HsBaWaamConfigDefault()` / `HsBaFileTransferConfigDefault()`，便于纯头文件场景（如 P/Invoke 结构体对照）使用；
+5. `pipeline_types.h` 还提供无 DLL 依赖的内联初始化器 `HsBaFdmConfigDefault()` / `HsBaSlaConfigDefault()` / `HsBaSlsConfigDefault()` / `HsBaSlmConfigDefault()` / `HsBaLomConfigDefault()` / `HsBaTdpConfigDefault()` / `HsBaWaamConfigDefault()` / `HsBaFileTransferConfigDefault()` / `HsBaMachineConfigDefault()` / `HsBaCoatingConfigDefault()`，便于纯头文件场景（如 P/Invoke 结构体对照）使用；
 6. Proto 反序列化（`*FromProtoBytes`）产生的字符串字段由 `malloc` 分配，必须调用对应的 `HsBaFree*ConfigStrings()` 释放（Custom 结果例外，用 `HsBaFreeCustomPipelineResult()`）；`*ToProtoBytes` 产生的 `out_data` 缓冲区由调用方 `free`。
 7. 作业句柄（`HsBaJobHandle`）提交时持两个引用：完成回调自动释放库引用，调用方必须对自己的引用调用一次 `HsBaReleaseJob`；`HsBaJobCopyResult` 交出的三个字符串由 `malloc` 持有，用 `HsBaFreeJobResultView()` 统一释放；
 8. `HsBaGetLayerGeometry` 用单次 `malloc` 交出整块内存，所有环/坐标指针均指向其内部：**禁止逐个 `free`**，只能调用一次 `HsBaFreeLayerGeometry()`；快照本体由池按 `HSBA_GEOMETRY_POOL_MAX`（默认 4）上限回收，长时间持有预览请用 `HsBaRetainGeometrySnapshot()` / `HsBaReleaseGeometrySnapshot()` 成对管理。
@@ -814,6 +1022,8 @@ int main(void)
 - **[Qt / wxWidgets 桌面框架集成](./qt_wxwidgets_integration.md)** —— CMake 链接、工作线程、进度条、信号槽 / CallAfter 调度
 - **[GUI 支撑 API](./gui_support_api.md)** —— 结构化进度阶段、层几何快照、作业句柄与取消
 - **[Unity / Unreal Engine 游戏引擎集成](./game_engine_integration.md)** —— C# P/Invoke、UE ThirdParty 模块、Blueprint 封装、各平台打包
+- **[切削磨后处理流水线（MACHINE）](./machine_pipeline.md)** —— 阶段序列、刀路几何规则与 Lua 后处理入口
+- **[上色镀层后处理流水线（COATING）](./coating_pipeline.md)** —— 分区表、枪路几何、掩膜图与机器人程序
 
 ## 相关示例
 
@@ -825,5 +1035,8 @@ int main(void)
 - `samples/TDP/` —— 3DP 粘结剂喷射流水线与 Lua 导出示例
 - `samples/WAAM/` —— WAAM 电弧增材机器人路径导出示例
 - `samples/Custom/` —— 整条流水线完全由 Lua 脚本定义的示例（FDM/SLA/内联脚本/异步/Protobuf 字节流）
+- `samples/CsgModel/` —— 文本 CSG（OCCT DRAW）C ABI 工作流：图元、Tcl 参数、fuse/cut、交予 FDM 流水线及失败原因探测
+- `samples/Machine/` —— 切削磨后处理示例：名义余量刀路、策略与轴选择、异步、Lua 注入 CAM 指令
+- `samples/Coating/` —— 上色镀层后处理示例：分区表、镀层预算、机器人品牌、异步与自定义导出脚本
 - `android/` —— Android JNI 调用示例工程
 - `ios/HsBaSlicerExample/` —— iOS Swift 桥接调用示例

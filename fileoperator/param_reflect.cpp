@@ -15,7 +15,7 @@ namespace HsBa::Slicer
 {
 namespace
 {
-// Centrally maintain the (tag, TypeInfo*, short label, default table) mapping for the 9 Config types.
+// Centrally maintain the (tag, TypeInfo*, short label, default table) mapping for the 11 Config types.
 // The singletons are obtained through GetTypeInfo<T>() defined inline in the header.
 struct ConfigEntry
 {
@@ -25,9 +25,9 @@ struct ConfigEntry
     const char* table_name;
 };
 
-const std::array<ConfigEntry, 9>& Entries()
+const std::array<ConfigEntry, 11>& Entries()
 {
-    static const std::array<ConfigEntry, 9> entries = {
+    static const std::array<ConfigEntry, 11> entries = {
         ConfigEntry{.tag = PipelineConfigTag::Fdm,
                     .info = Utils::GetTypeInfo<HsBaFdmPipelineConfig_t>(),
                     .short_name = "fdm",
@@ -64,6 +64,14 @@ const std::array<ConfigEntry, 9>& Entries()
                     .info = Utils::GetTypeInfo<HsBaFileTransferPipelineConfig_t>(),
                     .short_name = "filetransfer",
                     .table_name = "hsba_param_filetransfer"},
+        ConfigEntry{.tag = PipelineConfigTag::Machine,
+                    .info = Utils::GetTypeInfo<HsBaMachinePipelineConfig_t>(),
+                    .short_name = "machine",
+                    .table_name = "hsba_param_machine"},
+        ConfigEntry{.tag = PipelineConfigTag::Coating,
+                    .info = Utils::GetTypeInfo<HsBaCoatingPipelineConfig_t>(),
+                    .short_name = "coating",
+                    .table_name = "hsba_param_coating"},
     };
     return entries;
 }

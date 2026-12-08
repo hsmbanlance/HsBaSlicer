@@ -30,17 +30,25 @@ if(IOS OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
   waam_pipeline.cpp
   custom_pipeline.h
   custom_pipeline.cpp
+  machine_pipeline.h
+  machine_pipeline.cpp
+  coating_pipeline.h
+  coating_pipeline.cpp
   pipeline_parallel.hpp
   file_transfer_pipeline.h
   param_store_pipeline.h
+  config_json_pipeline.h
   file_transfer_pipeline.cpp
   param_store_pipeline.cpp
+  config_json_pipeline.cpp
   model_preprocess.h
   model_preprocess.cpp
   pipeline_convert.h
   pipeline_convert.cpp
   lua_register.h
   lua_register.cpp
+  lua_policy.h
+  lua_policy.cpp
   event_source_register.h
   event_source_register.cpp
   version_info.h
@@ -75,17 +83,25 @@ else()
   waam_pipeline.cpp
   custom_pipeline.h
   custom_pipeline.cpp
+  machine_pipeline.h
+  machine_pipeline.cpp
+  coating_pipeline.h
+  coating_pipeline.cpp
   pipeline_parallel.hpp
   file_transfer_pipeline.h
   param_store_pipeline.h
+  config_json_pipeline.h
   file_transfer_pipeline.cpp
   param_store_pipeline.cpp
+  config_json_pipeline.cpp
   model_preprocess.h
   model_preprocess.cpp
   pipeline_convert.h
   pipeline_convert.cpp
   lua_register.h
   lua_register.cpp
+  lua_policy.h
+  lua_policy.cpp
   event_source_register.h
   event_source_register.cpp
   version_info.h

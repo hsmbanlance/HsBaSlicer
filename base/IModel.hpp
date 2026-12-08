@@ -82,6 +82,11 @@ enum class ModelFormat : uint32_t
     ASCIISTL,
     /** @brief OFF format. */
     OFF,
+    // glTF: recognised as a colour carrier only, no loader in IModel reads it
+    /** @brief glTF 2.0 JSON format (.gltf), one material per primitive. */
+    GLTF = 8,
+    /** @brief Binary glTF container (.glb), same colour model as GLTF. */
+    GLB,
     // Brep
     /** @brief VRML format. */
     VRML = 10,

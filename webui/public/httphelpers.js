@@ -38,8 +38,10 @@ const GEOMETRY_MAX_ZOOM = 40;
  * Every pipeline that writes a file reports that file, so the server normally sends its name in
  * Content-Disposition; this table only covers the fallback (and the kinds answering inline).
  * It mirrors what each pipeline produces: G-code for FDM, a package for the image and hatch
- * kinds, plain text for the robot path and for a Lua script's return value. filetransfer moves
- * other people's files and has no result of its own, so it stays unlisted.
+ * kinds, plain text for the robot path and for a Lua script's return value. The post-processing
+ * kinds write one plain artefact each - a numeric-control program and a robot program - whose
+ * companion mask images stay on disk beside them. filetransfer moves other people's files and
+ * has no result of its own, so it stays unlisted.
  */
 const RESULT_EXTENSIONS = {
   fdm: "gcode",
@@ -50,6 +52,8 @@ const RESULT_EXTENSIONS = {
   tdp: "zip",
   waam: "txt",
   custom: "txt",
+  machine: "nc",
+  coating: "txt",
 };
 
 /** @brief Last path component, so a leaked directory cannot break the save dialog. */

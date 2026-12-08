@@ -15,6 +15,7 @@
 #include "fileoperator/LuaAdapter.hpp"
 #include "fileoperator/sql_adapter.hpp"
 #include "utils/LuaNewObject.hpp"
+#include "utils/LuaSandbox.hpp"
 
 namespace HsBa::Slicer
 {
@@ -70,7 +71,11 @@ void LayersPath::Save(const std::filesystem::path& path, std::string_view script
     {
         throw RuntimeError("Lua init failed");
     }
-    luaL_openlibs(L.get());
+    const LuaTrust trust = ClassifyLuaTrust({}, script);
+    OpenStdLibs(L.get(), trust);
+    // The file this call was asked to write is the run's own output, so its directory is part of the
+    // confinement a confined script may reach.
+    AddLuaFsScope(L.get(), path_to_utf8(path.parent_path()));
     RegisterLuaSQLiteAdapter(L.get());
 #ifdef HSBA_USE_MYSQL
     RegisterLuaMySQLAdapter(L.get());
@@ -87,7 +92,12 @@ void LayersPath::Save(const std::filesystem::path& path, std::string_view script
     auto* db = NewLuaObject<SQL::SQLiteAdapter>(L.get(), "SQLiteAdapter");
     db->Connect(path_to_utf8(path));
     *db += callback_;
-    lua_setglobal(L.get(), "db");
+    // The adapter itself has to stay - it carries the layer data this Save writes - but a confined script
+    // gets no handle to it, so it cannot run its own queries.
+    if (!LuaPolicyBlocked(HSBA_LUA_R_DB, trust))
+    {
+        lua_setglobal(L.get(), "db");
+    }
 
 
     // push layers as global similar to ToString
@@ -173,7 +183,11 @@ void LayersPath::Save(const std::filesystem::path& path, std::string_view script
     {
         throw RuntimeError("Lua init failed");
     }
-    luaL_openlibs(L.get());
+    const LuaTrust trust = ClassifyLuaTrust({}, script);
+    OpenStdLibs(L.get(), trust);
+    // The file this call was asked to write is the run's own output, so its directory is part of the
+    // confinement, exactly as in the overload above.
+    AddLuaFsScope(L.get(), path_to_utf8(path.parent_path()));
     RegisterLuaSQLiteAdapter(L.get());
 #ifdef HSBA_USE_MYSQL
     RegisterLuaMySQLAdapter(L.get());
@@ -190,7 +204,10 @@ void LayersPath::Save(const std::filesystem::path& path, std::string_view script
     auto* db = NewLuaObject<SQL::SQLiteAdapter>(L.get(), "SQLiteAdapter");
     db->Connect(path_to_utf8(path));
     *db += callback_;
-    lua_setglobal(L.get(), "db");
+    if (!LuaPolicyBlocked(HSBA_LUA_R_DB, trust))
+    {
+        lua_setglobal(L.get(), "db");
+    }
 
     // push layers
     lua_newtable(L.get());
@@ -268,6 +285,9 @@ void LayersPath::Save(const std::filesystem::path& path, std::string_view script
 void LayersPath::Save(const std::filesystem::path& path, const std::filesystem::path& script_file,
                       std::string_view funcName, const std::function<void(lua_State*)>& lua_reg) const
 {
+    // Vouch for the text read below when the file is a host preset script: the inline overload reached from
+    // here is the one that builds the Lua state.
+    const LuaPresetScope preset_scope(IsLuaPresetScript(script_file.string()));
     std::ifstream const ifs(script_file, std::ios::binary);
     if (!ifs)
     {
@@ -315,7 +335,7 @@ std::string LayersPath::ToString(const std::string_view script, const std::funct
     {
         throw RuntimeError("Lua init failed");
     }
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}, script));
     if (lua_reg)
     {
         lua_reg(L.get());
@@ -402,7 +422,7 @@ std::string LayersPath::ToString(const std::string_view script, const std::strin
     {
         throw RuntimeError("Lua init failed");
     }
-    luaL_openlibs(L.get());
+    OpenStdLibs(L.get(), ClassifyLuaTrust({}, script));
     if (lua_reg)
     {
         lua_reg(L.get());
@@ -483,6 +503,7 @@ std::string LayersPath::ToString(const std::string_view script, const std::strin
 std::string LayersPath::ToString(const std::filesystem::path& script_file, const std::string_view funcName,
                                  const std::function<void(lua_State*)>& lua_reg) const
 {
+    const LuaPresetScope preset_scope(IsLuaPresetScript(script_file.string()));
     // load script from file
     std::ifstream const ifs(script_file, std::ios::binary);
     if (!ifs)

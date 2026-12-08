@@ -48,7 +48,7 @@ Environment fallbacks, used only when the matching flag is absent:
 | Panel | Calls |
 |---|---|
 | Health / version badge | `GET /api/health`, `GET /api/version` |
-| Slicing | `GET /api/pipelines`, `GET /api/config/default/{kind}?format=json`, `POST /api/jobs/{kind}` (JSON body or `multipart/form-data` with `config` + `model`; the `capture geometry` checkbox appends `?geometry=1`) |
+| Slicing | `GET /api/pipelines`, `GET /api/config/default/{kind}?format=json`, `POST /api/jobs/{kind}` (JSON body or `multipart/form-data` with `config` + `model`, plus a `color` part when a coating job attaches a colour file; the `capture geometry` checkbox appends `?geometry=1`) |
 | Jobs | `GET /api/jobs?limit=50`, `GET /api/jobs/{id}/result`, `POST /api/jobs/{id}/cancel`, `DELETE /api/jobs/{id}` |
 | Result preview | the same `GET /api/jobs/{id}/result` body, rendered as text (`Preview` button), with the G-code's embedded preview images drawn below it and the images of a result package browsed by `GET /api/jobs/{id}/package` + `GET /api/jobs/{id}/package/{entry}` (`Images` button) |
 | Layer geometry | `GET /api/jobs/{id}/geometry`, `GET /api/jobs/{id}/geometry/{layer}`, `GET /api/jobs/{id}/geometry/path`, drawn as SVG in the page (Layer / Stack / Side / Path views) |
@@ -83,7 +83,8 @@ The **Uploads** table has a `Stored path` column holding the server-side file be
 `path` field of `GET /api/uploads`), wrapped in full and copied on click like the job paths — the
 file name alone does not tell a CLI user where the model landed. When the pool is switched off
 (no `[upload] dir` in `restapi.ini`), that table states the server's answer instead of failing an
-action.
+action. A coating job submitted with a colour file occupies two rows: they share the job id and the
+per-job directory, and releasing the job releases both.
 
 ## Client structure (MVC)
 
@@ -224,6 +225,34 @@ that index; the listing is fetched once and the browser loads each entry from
   so a stored folder name survives the round trip and the server's own traversal check stays in charge
   of what is addressable.
 
+## Coating colour source
+
+A coating zone may name a colour of the authored model instead of a geometric band, which makes that
+zone drive its own ink channel. The colours travel to the server as a second multipart part, so the
+Slicing row carries a `Colour file (coating)` input next to the model file (see
+[`../docs/en/DllHsBaSlicer/coating_pipeline.md`](../docs/en/DllHsBaSlicer/coating_pipeline.md)
+for the zone keys and the mask layout, and
+[`../docs/en/restapi/README.md`](../docs/en/restapi/README.md) for the endpoint contract).
+
+- **The input is enabled for `coating` and greyed out for every other kind.** `syncColorOption()` gates
+  it on the selected pipeline, because no other config struct declares a `color_source_path` for the
+  server to inject the stored path into — an upload there could only be refused with a 400.
+- **It is a second upload, not a replacement.** The model part stays required and keeps its own
+  `model_path`; the colour file lands in the same `upload_dir/<job-id>/` directory and is injected into
+  `color_source_path`. Leaving the model box empty means a plain JSON submission, which has no part to
+  carry colours in: the job is still sent — the config alone is a valid run — but the log states that
+  the colour file was not sent, so nobody reads a colourless result as a colouring one.
+- **Nothing is patched into the config.** Unlike `gcode_thumbnails`, the colour file needs no key in
+  the editor: the server fills the field by reflection, so a config the console cannot parse still
+  carries its colours. The colours themselves are asked for by the `color` key of a `zones_json`
+  entry, which the operator writes.
+- **Accepted files are the ones the reader understands.** A `.obj` alongside its `.mtl` library, a
+  coloured `.ply`, or — when the server was built with `cgltf` — a coloured `.glb`/`.gltf` whose
+  material colour, or `COLOR_0` vertices, mark the area. A source with no colours in it, a zone naming
+  a colour the source lacks, or a colour zone with no file attached at all are all reported as the
+  pipeline's own error text on the failed job row (in the `Output` column and the state tooltip) rather
+  than being guessed around.
+
 ## Why a proxy instead of calling the API directly
 
 - **No CORS changes on the C++ side.** The page and `/api/*` share one origin, so
@@ -283,6 +312,12 @@ the block and base64 bounds) and the package helpers (per-segment URL encoding, 
 numeric ordering, the JSON-only submission flag). Keeping that maths in the DOM-free helpers is
 what makes it testable at all: the page then only has to prove it applied the numbers.
 
+Both suites also screen the ephemeral port they get. WHATWG fetch refuses the URL "blocked port" list
+(5060, 6666, 10080 and friends) before it opens a socket, and a Windows install whose TCP dynamic range
+starts at 1024 hands those numbers out, so `listen(0)` can park a console on a port that every later
+`fetch` in the same case fails with an opaque "bad port" — a flake that looks like a product bug. The
+harness releases such a socket and binds again rather than carrying it into a test.
+
 The page logic itself is executed too: `test/server.test.js` runs the served `model.js`, `view.js`
 and `app.js` in a `node:vm`
 context against a minimal DOM (elements created on demand by id, working `localStorage`, a `fetch`
@@ -291,7 +326,11 @@ rendering the job rows, previewing an inline text result under its fallback name
 a binary result, downloading it under the name from `Content-Disposition`, and clearing the panel —
 plus drawing an embedded preview from a `data:` URI, quoting a skip reason, browsing a package with
 exactly one listing request, and refusing to send the preview-image switch to a pipeline that has no
-such field — because a checkbox that stays enabled for a kind it cannot affect is a broken control.
+such field — because a checkbox that stays enabled for a kind it cannot affect is a broken control. The
+colour file is put through the same two directions: its input is dead until the selector says
+`coating`, it reaches the server as a second multipart part (both file names and both payloads read
+back out of the recorded request), and a run with the colour box filled but no model is logged as
+dropping the colour rather than shipping a part no config field could receive.
 All of it is checked together with the log holding no error line, since `run()` reports failures there
 instead of throwing. The SVG drawing is checked through that same fake: it implements `setAttribute` and
 `createElementNS`, so an assertion can read the `d` string of each `<path>` the page created and

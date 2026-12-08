@@ -2,8 +2,8 @@
  * @brief Stage-text classification table behind HsBaStageFromText / HsBaStageName.
  *
  * The pipeline sources report progress with free-form English text (see the
- * ReportProgress call sites in fdm/sla/sls/slm/lom/tdp/waam_pipeline.cpp). This
- * file is the single place that knows what those strings mean, so a wording change
+ * ReportProgress call sites in fdm/sla/sls/slm/lom/tdp/waam/machine/coating_pipeline.cpp).
+ * This file is the single place that knows what those strings mean, so a wording change
  * in a pipeline only needs a new row here to keep GUI stage handling working.
  * @author HsBa
  */
@@ -29,7 +29,7 @@ struct PrefixRule
     HsBaStage_t stage;
 };
 
-// Exact texts currently emitted by the seven bed/robot pipelines.
+// Exact texts currently emitted by the eleven bed/robot/post-processing pipelines.
 constexpr ExactRule kExactRules[] = {
     {"Loading model", HSBA_STAGE_LOAD_MODEL},
     {"Model loaded", HSBA_STAGE_MODEL_LOADED},
@@ -51,16 +51,36 @@ constexpr ExactRule kExactRules[] = {
     {"Generating robot path", HSBA_STAGE_PATH},
     {"Writing G-code file", HSBA_STAGE_WRITE_FILE},
     {"Exporting", HSBA_STAGE_EXPORT},
+    // Post-processing: scan registration, remesh, stock, milling path, zones, spray path.
+    {"Aligning scan", HSBA_STAGE_ALIGN},
+    {"Scan aligned", HSBA_STAGE_ALIGN},
+    {"Remeshing scan", HSBA_STAGE_REMESH},
+    {"Computing machining stock", HSBA_STAGE_STOCK},
+    {"Machining stock computed", HSBA_STAGE_STOCK},
+    {"Generating tool path", HSBA_STAGE_TOOLPATH},
+    {"Tool path generated", HSBA_STAGE_TOOLPATH},
+    {"Partitioning zones", HSBA_STAGE_ZONE},
+    {"Zones partitioned", HSBA_STAGE_ZONE},
+    {"Generating spray path", HSBA_STAGE_SPRAY},
+    {"Spray path generated", HSBA_STAGE_SPRAY},
+    {"Masks exported", HSBA_STAGE_EXPORT},
     {"Pipeline complete", HSBA_STAGE_DONE},
     {"Cancelled", HSBA_STAGE_CANCELLED},
 };
 
 // Prefix rules catch the wordings whose tail varies with the process or the model.
 constexpr PrefixRule kPrefixRules[] = {
-    {"Slicing bead", HSBA_STAGE_SLICING_LAYER},  {"Slicing sheet", HSBA_STAGE_SLICING_LAYER},
-    {"Slicing layer", HSBA_STAGE_SLICING_LAYER}, {"Exporting", HSBA_STAGE_EXPORT},
-    {"Writing ", HSBA_STAGE_WRITE_FILE},         {"Support disabled", HSBA_STAGE_SUPPORT_DISABLED},
-    {"Loading model", HSBA_STAGE_LOAD_MODEL},    {"Pipeline complete", HSBA_STAGE_DONE},
+    {"Slicing bead", HSBA_STAGE_SLICING_LAYER},   {"Slicing sheet", HSBA_STAGE_SLICING_LAYER},
+    {"Slicing layer", HSBA_STAGE_SLICING_LAYER},  {"Slicing coating", HSBA_STAGE_SLICING_LAYER},
+    {"Exporting", HSBA_STAGE_EXPORT},             {"Writing ", HSBA_STAGE_WRITE_FILE},
+    {"Support disabled", HSBA_STAGE_SUPPORT_DISABLED},
+    {"Loading model", HSBA_STAGE_LOAD_MODEL},     {"Pipeline complete", HSBA_STAGE_DONE},
+    {"Aligning scan", HSBA_STAGE_ALIGN},          {"Scan aligned", HSBA_STAGE_ALIGN},
+    {"Remeshing scan", HSBA_STAGE_REMESH},        {"Computing machining stock", HSBA_STAGE_STOCK},
+    {"Machining stock computed", HSBA_STAGE_STOCK},
+    {"Generating tool path", HSBA_STAGE_TOOLPATH}, {"Tool path generated", HSBA_STAGE_TOOLPATH},
+    {"Partitioning zones", HSBA_STAGE_ZONE},      {"Zones partitioned", HSBA_STAGE_ZONE},
+    {"Generating spray path", HSBA_STAGE_SPRAY},  {"Spray path generated", HSBA_STAGE_SPRAY},
     {"Cancelled", HSBA_STAGE_CANCELLED},
 };
 
@@ -70,6 +90,8 @@ constexpr const char* kStageNames[] = {
     "slicing.done",    "floor.start",   "floor.done",   "support.start", "support.done",
     "support.skipped", "fill.start",    "fill.layer",   "fill.done",     "path.start",
     "file.write",      "export",        "done",         "cancelled",
+    "scan.align",      "scan.remesh",   "stock.compute", "toolpath.start",
+    "zone.partition",  "spray.start",
 };
 
 constexpr const char* kStageLabels[] = {
@@ -92,6 +114,12 @@ constexpr const char* kStageLabels[] = {
     "Exporting",
     "Complete",
     "Cancelled",
+    "Aligning scan",
+    "Remeshing scan",
+    "Computing stock",
+    "Generating cut path",
+    "Partitioning zones",
+    "Generating spray path",
 };
 
 /**

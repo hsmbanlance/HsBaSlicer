@@ -5,9 +5,11 @@
 #include "server_config.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 
+#include "base/encoding_convert.hpp"
 #include "base/string_helper.hpp"
 #include "fileoperator/rw_ptree.hpp"
 
@@ -60,7 +62,7 @@ ServerConfig LoadServerConfig(const std::string& path)
 
     // Missing file is not an error: the built-in defaults are used instead, so a
     // freshly built server can start without an explicit restapi.ini.
-    if (!std::filesystem::exists(std::filesystem::u8path(path)))
+    if (!std::filesystem::exists(utf8_to_path(path)))
     {
         return cfg;
     }
@@ -104,8 +106,12 @@ ServerConfig LoadServerConfig(const std::string& path)
     cfg.upload_max_file_mb = pt.get<int>("upload.max_file_mb", cfg.upload_max_file_mb);
     cfg.upload_max_request_mb = pt.get<int>("upload.max_request_mb", cfg.upload_max_request_mb);
     cfg.upload_max_total_mb = pt.get<long long>("upload.max_total_mb", cfg.upload_max_total_mb);
-    cfg.upload_sweep_interval_seconds =
-        pt.get<int>("upload.sweep_interval_seconds", cfg.upload_sweep_interval_seconds);
+    cfg.upload_sweep_interval_seconds = pt.get<int>("upload.sweep_interval_seconds", cfg.upload_sweep_interval_seconds);
+
+    // [lua] confinement of request-supplied scripts. Both stay empty when unconfigured so the environment
+    // fallbacks can still apply; the default policy is applied later (EffectiveLuaPolicy).
+    cfg.lua_policy = to_lower(trim(pt.get<std::string>("lua.policy", cfg.lua_policy)));
+    cfg.lua_preset_dirs = trim(pt.get<std::string>("lua.preset_dirs", cfg.lua_preset_dirs));
 
     // Defensive normalization of obviously invalid numeric settings.
     if (cfg.port <= 0 || cfg.port > 65535)
@@ -136,6 +142,40 @@ ServerConfig LoadServerConfig(const std::string& path)
     cfg.upload_sweep_interval_seconds = std::clamp(cfg.upload_sweep_interval_seconds, 5, 3600);
 
     return cfg;
+}
+
+void ApplyEnvFallbacks(ServerConfig& cfg)
+{
+    const auto fill_from_env = [](const char* var_name, std::string& target) -> bool
+    {
+        if (!target.empty())
+        {
+            return false;
+        }
+        const char* const value = std::getenv(var_name);
+        if (value == nullptr || *value == '\0')
+        {
+            return false;
+        }
+        target = value;
+        return true;
+    };
+    if (fill_from_env("HSBA_REST_AUTH_TOKEN", cfg.auth_token))
+    {
+        cfg.auth_enabled = true;
+    }
+    fill_from_env("HSBA_REST_TLS_CERT", cfg.tls_cert);
+    fill_from_env("HSBA_REST_TLS_KEY", cfg.tls_key);
+    // Same rule as the token: an operator who wrote [lua] policy into the ini means it, so the environment
+    // only fills a value the ini left empty. Neither of them is ever read from a request.
+    fill_from_env("HSBA_LUA_POLICY", cfg.lua_policy);
+    fill_from_env("HSBA_LUA_PRESET_DIRS", cfg.lua_preset_dirs);
+    cfg.lua_policy = to_lower(trim(cfg.lua_policy));
+}
+
+std::string EffectiveLuaPolicy(const ServerConfig& cfg)
+{
+    return cfg.lua_policy.empty() ? std::string("standard") : cfg.lua_policy;
 }
 
 }  // namespace HsBa::Slicer::RestApi

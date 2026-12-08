@@ -11,9 +11,23 @@
     Path/path_optimizer.hpp
     Path/sls_export.hpp
     Path/waam_export.hpp
+    Path/machine_export.hpp
+    Path/coating_export.hpp
     Floor/sla_floor.hpp
     Transfer/file_transfer.hpp
     ParamStore/param_store_ops.hpp
+    ParamStore/config_json_ops.hpp
+    Pipeline/kernel_types.hpp
+    Pipeline/fdm_pipeline.hpp
+    Pipeline/sla_pipeline.hpp
+    Pipeline/sls_pipeline.hpp
+    Pipeline/slm_pipeline.hpp
+    Pipeline/lom_pipeline.hpp
+    Pipeline/tdp_pipeline.hpp
+    Pipeline/waam_pipeline.hpp
+    Pipeline/custom_pipeline.hpp
+    Pipeline/machine_pipeline.hpp
+    Pipeline/coating_pipeline.hpp
     version_info.cpp
     Slice/mesh_slice.cpp
     Preprocess/model_preprocess.cpp
@@ -24,9 +38,22 @@
     Path/path_optimizer.cpp
     Path/sls_export.cpp
     Path/waam_export.cpp
+    Path/machine_export.cpp
+    Path/coating_export.cpp
     Floor/sla_floor.cpp
     Transfer/file_transfer.cpp
     ParamStore/param_store_ops.cpp
+    ParamStore/config_json_ops.cpp
+    Pipeline/fdm_pipeline.cpp
+    Pipeline/sla_pipeline.cpp
+    Pipeline/sls_pipeline.cpp
+    Pipeline/slm_pipeline.cpp
+    Pipeline/lom_pipeline.cpp
+    Pipeline/tdp_pipeline.cpp
+    Pipeline/waam_pipeline.cpp
+    Pipeline/custom_pipeline.cpp
+    Pipeline/machine_pipeline.cpp
+    Pipeline/coating_pipeline.cpp
     Extends/LuaAddFunction.hpp
     Extends/LuaAddFunction.cpp
     Extends/EventSourceFunction.hpp
@@ -49,9 +76,23 @@ else()
     Path/path_optimizer.hpp
     Path/sls_export.hpp
     Path/waam_export.hpp
+    Path/machine_export.hpp
+    Path/coating_export.hpp
     Floor/sla_floor.hpp
     Transfer/file_transfer.hpp
     ParamStore/param_store_ops.hpp
+    ParamStore/config_json_ops.hpp
+    Pipeline/kernel_types.hpp
+    Pipeline/fdm_pipeline.hpp
+    Pipeline/sla_pipeline.hpp
+    Pipeline/sls_pipeline.hpp
+    Pipeline/slm_pipeline.hpp
+    Pipeline/lom_pipeline.hpp
+    Pipeline/tdp_pipeline.hpp
+    Pipeline/waam_pipeline.hpp
+    Pipeline/custom_pipeline.hpp
+    Pipeline/machine_pipeline.hpp
+    Pipeline/coating_pipeline.hpp
     version_info.cpp
     Slice/mesh_slice.cpp
     Preprocess/model_preprocess.cpp
@@ -62,9 +103,22 @@ else()
     Path/path_optimizer.cpp
     Path/sls_export.cpp
     Path/waam_export.cpp
+    Path/machine_export.cpp
+    Path/coating_export.cpp
     Floor/sla_floor.cpp
     Transfer/file_transfer.cpp
     ParamStore/param_store_ops.cpp
+    ParamStore/config_json_ops.cpp
+    Pipeline/fdm_pipeline.cpp
+    Pipeline/sla_pipeline.cpp
+    Pipeline/sls_pipeline.cpp
+    Pipeline/slm_pipeline.cpp
+    Pipeline/lom_pipeline.cpp
+    Pipeline/tdp_pipeline.cpp
+    Pipeline/waam_pipeline.cpp
+    Pipeline/custom_pipeline.cpp
+    Pipeline/machine_pipeline.cpp
+    Pipeline/coating_pipeline.cpp
     Extends/LuaAddFunction.hpp
     Extends/LuaAddFunction.cpp
     Extends/EventSourceFunction.hpp
@@ -89,6 +143,7 @@ HsBaSlicerMesh
 HsBaSlicer2D
 HsBaSupport
 HsBaPaths
+HsBaPipelineTypes
 )
 
 # PRIVATE: internal implementation only

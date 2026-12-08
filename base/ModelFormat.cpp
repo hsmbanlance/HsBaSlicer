@@ -18,11 +18,16 @@ class ExtRegexMatch
     std::regex ply_match{"\\.?ply", std::regex_constants::icase};
     std::regex obj_match{"\\.?obj", std::regex_constants::icase};
     std::regex off_match{"\\.?off", std::regex_constants::icase};
+    // glTF (colour carrier only: no IModel loader reads these)
+    std::regex gltf_match{"\\.?gltf", std::regex_constants::icase};
+    std::regex glb_match{"\\.?glb", std::regex_constants::icase};
 
     bool MatchSTL(const std::string& ext) { return std::regex_match(ext, stl_match); }
     bool MatchPLY(const std::string& ext) { return std::regex_match(ext, ply_match); }
     bool MatchOBJ(const std::string& ext) { return std::regex_match(ext, obj_match); }
     bool MatchOFF(const std::string& ext) { return std::regex_match(ext, off_match); }
+    bool MatchGLTF(const std::string& ext) { return std::regex_match(ext, gltf_match); }
+    bool MatchGLB(const std::string& ext) { return std::regex_match(ext, glb_match); }
     // BRep
     std::regex step_match{"\\.?ste?p", std::regex_constants::icase};
     std::regex vrml_match{"\\.?(vrml|wrl)", std::regex_constants::icase};
@@ -60,6 +65,14 @@ public:
         if (MatchOFF(ext))
         {
             return ModelFormat::OFF;
+        }
+        if (MatchGLTF(ext))
+        {
+            return ModelFormat::GLTF;
+        }
+        if (MatchGLB(ext))
+        {
+            return ModelFormat::GLB;
         }
         if (MatchSTEP(ext))
         {

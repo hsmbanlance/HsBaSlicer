@@ -12,6 +12,8 @@
 #include "fdm_pipeline.pb.h"
 #include "file_transfer_pipeline.pb.h"
 #include "lom_pipeline.pb.h"
+#include "machine_pipeline.pb.h"
+#include "coating_pipeline.pb.h"
 #include "sla_pipeline.pb.h"
 #include "slm_pipeline.pb.h"
 #include "sls_pipeline.pb.h"
@@ -74,6 +76,18 @@ void WaamConfigToMsg(const HsBaWaamPipelineConfig_t& config, HsbaProto::waam_pip
 
 /// @brief Convert WAAM pipeline C result to proto message.
 void WaamResultToMsg(const HsBaWaamPipelineResult_t& result, HsbaProto::waam_pipe_result* msg);
+
+/// @brief Convert subtractive post-processing C config to proto message.
+void MachineConfigToMsg(const HsBaMachinePipelineConfig_t& config, HsbaProto::machine_pipe_config* msg);
+
+/// @brief Convert subtractive post-processing C result to proto message.
+void MachineResultToMsg(const HsBaMachinePipelineResult_t& result, HsbaProto::machine_pipe_result* msg);
+
+/// @brief Convert coating post-processing C config to proto message.
+void CoatingConfigToMsg(const HsBaCoatingPipelineConfig_t& config, HsbaProto::coating_pipe_config* msg);
+
+/// @brief Convert coating post-processing C result to proto message.
+void CoatingResultToMsg(const HsBaCoatingPipelineResult_t& result, HsbaProto::coating_pipe_result* msg);
 
 }  // namespace HsBa::Slicer
 

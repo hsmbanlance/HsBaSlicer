@@ -352,6 +352,37 @@ if(HSBA_RUN_TESTS_AFTER_BUILD)
   )
 endif()
 
+# lua sandbox test (utils/LuaSandbox.hpp: the policy-aware standard library opener, the state stamp and
+# the file domain). Header-only state plus Lua, so the static modules are not needed and must not be
+# pulled in - the case asserts what a freshly opened environment contains.
+add_executable(lua_sandbox_test LuaSandbox/lua_sandbox_test.cpp)
+
+target_link_libraries(lua_sandbox_test
+	HsBaSlicerBase
+    HsBaSlicerUtils
+	Boost::unit_test_framework
+	${LUA_LIBRARIES}
+)
+
+target_include_directories(lua_sandbox_test PRIVATE ${LUA_INCLUDE_DIR} ${CMAKE_SOURCE_DIR})
+
+target_compile_definitions(lua_sandbox_test
+  PRIVATE
+      BOOST_TEST_DYN_LINK
+  )
+
+enable_testing()
+add_test(
+  NAME lua_sandbox_test
+  COMMAND $<TARGET_FILE:lua_sandbox_test>
+  )
+
+if(HSBA_RUN_TESTS_AFTER_BUILD)
+  add_custom_command(TARGET lua_sandbox_test POST_BUILD
+    COMMAND ${CMAKE_CTEST_COMMAND} -V -R lua_sandbox_test
+  )
+endif()
+
 set(ALL_TEST_TARGETS
   any_object_test
   anyvisit_test
@@ -374,6 +405,7 @@ set(ALL_TEST_TARGETS
   layers_path_test
   images_path_test
   igl_model_test
+  colored_mesh_test
   full_topo_model_test
   polygon_fill_test
   spiral_path_test
@@ -383,6 +415,7 @@ set(ALL_TEST_TARGETS
   model_loader_test
   openvdb_model_test
   lua_common_types_test
+  lua_sandbox_test
   param_store_test
   hull_2d_test
   gcode_path_test
@@ -392,6 +425,7 @@ set(ALL_TEST_TARGETS
   robot_path_test
   path_generator_test
   int_polygon_test
+  sla_floor_test
 )
 
 if(TARGET HsBaSlicerCADModel)
@@ -821,6 +855,22 @@ endif()
 if(HSBA_RUN_TESTS_AFTER_BUILD)
   add_custom_command(TARGET igl_model_test POST_BUILD
     COMMAND ${CMAKE_CTEST_COMMAND} -V -R igl_model_test
+  )
+endif()
+
+# per-face colour carrier of the coating pipeline (obj+mtl / ply channels, slab coverage)
+add_executable(colored_mesh_test Models/colored_mesh_test.cpp)
+
+target_link_libraries(colored_mesh_test PRIVATE Boost::unit_test_framework HsBaSlicerMesh Eigen3::Eigen)
+
+target_compile_definitions(colored_mesh_test PRIVATE BOOST_TEST_DYN_LINK)
+
+enable_testing()
+add_test(NAME colored_mesh_test COMMAND $<TARGET_FILE:colored_mesh_test>)
+
+if(HSBA_RUN_TESTS_AFTER_BUILD)
+  add_custom_command(TARGET colored_mesh_test POST_BUILD
+    COMMAND ${CMAKE_CTEST_COMMAND} -V -R colored_mesh_test
   )
 endif()
 
@@ -1310,6 +1360,38 @@ if(HSBA_RUN_TESTS_AFTER_BUILD)
   )
 endif()
 
+## SlaFloor (LibHsBaSlicer raft/border generation) tests
+add_executable(sla_floor_test
+    "Floor/sla_floor_test.cpp"
+)
+
+target_link_libraries(sla_floor_test
+    LibHsBaSlicer
+    HsBaSlicer2D
+    HsBaSlicerBase
+    Boost::unit_test_framework
+    ${LUA_LIBRARIES}
+)
+
+target_include_directories(sla_floor_test PRIVATE ${LUA_INCLUDE_DIR} ${CMAKE_SOURCE_DIR})
+
+target_compile_definitions(sla_floor_test
+  PRIVATE
+      BOOST_TEST_DYN_LINK
+)
+
+enable_testing()
+add_test(
+  NAME sla_floor_test
+  COMMAND $<TARGET_FILE:sla_floor_test>
+)
+
+if(HSBA_RUN_TESTS_AFTER_BUILD)
+  add_custom_command(TARGET sla_floor_test POST_BUILD
+    COMMAND ${CMAKE_CTEST_COMMAND} -V -R sla_floor_test
+  )
+endif()
+
 ## RobotPath (ABB/KUKA/FANUC robot program) tests
 add_executable(robot_path_test
     "PathsOut/robot_path_test.cpp"
@@ -1596,6 +1678,212 @@ if(TARGET DllHsBaSlicer)
       COMMAND ${CMAKE_CTEST_COMMAND} -V -R gui_job_control_test
     )
   endif()
+
+  # custom Lua pipeline through the C ABI (HsBa table, config readers, result strings)
+  add_executable(gui_custom_pipeline_test
+      GuiApi/custom_pipeline_test.cpp
+  )
+
+  target_link_libraries(gui_custom_pipeline_test
+      PRIVATE
+      DllHsBaSlicer
+      HsBaPipelineTypes
+      Boost::unit_test_framework
+  )
+
+  target_include_directories(gui_custom_pipeline_test PRIVATE ${CMAKE_SOURCE_DIR})
+  target_compile_definitions(gui_custom_pipeline_test PRIVATE BOOST_TEST_DYN_LINK)
+
+  enable_testing()
+  add_test(NAME gui_custom_pipeline_test COMMAND $<TARGET_FILE:gui_custom_pipeline_test>)
+
+  if(HSBA_RUN_TESTS_AFTER_BUILD)
+    add_custom_command(TARGET gui_custom_pipeline_test POST_BUILD
+      COMMAND ${CMAKE_CTEST_COMMAND} -V -R gui_custom_pipeline_test
+    )
+  endif()
+
+  # Policy contrast (same binary, second ctest entry, like the HSBA_PIPELINE_THREADS=1 parity entries):
+  # the suite installs "strict" through the C ABI before its first state exists, so passing here proves
+  # that the confinement costs the pipeline surface nothing - the scripts never ask for os/io/db.
+  add_test(NAME gui_custom_pipeline_test_confined COMMAND $<TARGET_FILE:gui_custom_pipeline_test>)
+  set_tests_properties(gui_custom_pipeline_test_confined PROPERTIES
+      ENVIRONMENT "HSBA_TEST_LUA_POLICY=strict")
+
+  # subtractive post-processing through the C ABI (band planning, G-code writer, cancellation)
+  add_executable(gui_machine_pipeline_test
+      GuiApi/machine_pipeline_test.cpp
+  )
+
+  target_link_libraries(gui_machine_pipeline_test
+      PRIVATE
+      DllHsBaSlicer
+      HsBaPipelineTypes
+      Boost::unit_test_framework
+  )
+
+  target_include_directories(gui_machine_pipeline_test PRIVATE ${CMAKE_SOURCE_DIR})
+  target_compile_definitions(gui_machine_pipeline_test PRIVATE BOOST_TEST_DYN_LINK)
+
+  enable_testing()
+  add_test(NAME gui_machine_pipeline_test COMMAND $<TARGET_FILE:gui_machine_pipeline_test>)
+
+  if(HSBA_RUN_TESTS_AFTER_BUILD)
+    add_custom_command(TARGET gui_machine_pipeline_test POST_BUILD
+      COMMAND ${CMAKE_CTEST_COMMAND} -V -R gui_machine_pipeline_test
+    )
+  endif()
+
+  # Thread parity (ADR requirement): the same binary re-run with the shared pipeline pool
+  # collapsed to a single worker has to satisfy every expectation above on the serial path.
+  # The cases use fixed temp-file names, so both entries are pinned serial to keep a -j run
+  # from racing the two processes against each other.
+  add_test(NAME gui_machine_pipeline_test_single_thread COMMAND $<TARGET_FILE:gui_machine_pipeline_test>)
+  set_tests_properties(gui_machine_pipeline_test_single_thread PROPERTIES
+      ENVIRONMENT "HSBA_PIPELINE_THREADS=1" RUN_SERIAL TRUE)
+
+  # coating post-processing through the C ABI (zones, robot program, mask images, plating budget)
+  add_executable(gui_coating_pipeline_test
+      GuiApi/coating_pipeline_test.cpp
+  )
+
+  target_link_libraries(gui_coating_pipeline_test
+      PRIVATE
+      DllHsBaSlicer
+      HsBaPipelineTypes
+      Boost::unit_test_framework
+  )
+
+  target_include_directories(gui_coating_pipeline_test PRIVATE ${CMAKE_SOURCE_DIR})
+  target_compile_definitions(gui_coating_pipeline_test PRIVATE BOOST_TEST_DYN_LINK)
+
+  enable_testing()
+  add_test(NAME gui_coating_pipeline_test COMMAND $<TARGET_FILE:gui_coating_pipeline_test>)
+
+  if(HSBA_RUN_TESTS_AFTER_BUILD)
+    add_custom_command(TARGET gui_coating_pipeline_test POST_BUILD
+      COMMAND ${CMAKE_CTEST_COMMAND} -V -R gui_coating_pipeline_test
+    )
+  endif()
+
+  # Same thread-parity entry as the subtractive pipeline: slice, spray and mask stages fan out
+  # over ParallelForLayers, so the serial path must reproduce every program and mask set.
+  add_test(NAME gui_coating_pipeline_test_single_thread COMMAND $<TARGET_FILE:gui_coating_pipeline_test>)
+  set_tests_properties(gui_coating_pipeline_test_single_thread PROPERTIES
+      ENVIRONMENT "HSBA_PIPELINE_THREADS=1" RUN_SERIAL TRUE)
+
+  # text CSG through the C ABI (capability probe, script build, failure reasons).
+  # Gated on the compile state cadmodel publishes, not on the CAD target: the kernel is still
+  # needed for STEP loading in a build that left the DRAW bridge out (HSBA_ENABLE_TEXT_CSG=OFF via
+  # AUTO, which is what a REST server build resolves to), and every case here requires the bridge.
+  if(HSBA_TEXT_CSG_ENABLED)
+    add_executable(gui_csg_cabi_test
+        GuiApi/csg_cabi_test.cpp
+    )
+
+    target_link_libraries(gui_csg_cabi_test
+        PRIVATE
+        DllHsBaSlicer
+        HsBaPipelineTypes
+        Boost::unit_test_framework
+    )
+
+    target_include_directories(gui_csg_cabi_test PRIVATE ${CMAKE_SOURCE_DIR})
+    target_compile_definitions(gui_csg_cabi_test PRIVATE BOOST_TEST_DYN_LINK)
+
+    enable_testing()
+    add_test(NAME gui_csg_cabi_test COMMAND $<TARGET_FILE:gui_csg_cabi_test>)
+
+    if(HSBA_RUN_TESTS_AFTER_BUILD)
+      add_custom_command(TARGET gui_csg_cabi_test POST_BUILD
+        COMMAND ${CMAKE_CTEST_COMMAND} -V -R gui_csg_cabi_test
+      )
+    endif()
+  endif()
+
+  # triangle export through the C ABI (HsBaGetModelTriangles / HsBaFreeModelTriangles).
+  # Not gated on the CAD kernel: the case feeds itself an ASCII STL cube, so plain
+  # mesh loading is the only capability it exercises.
+  add_executable(gui_triangle_export_test
+    GuiApi/triangle_export_cabi_test.cpp
+  )
+
+  target_link_libraries(gui_triangle_export_test
+      PRIVATE
+      DllHsBaSlicer
+      Boost::unit_test_framework
+  )
+
+  target_include_directories(gui_triangle_export_test PRIVATE ${CMAKE_SOURCE_DIR})
+  target_compile_definitions(gui_triangle_export_test PRIVATE BOOST_TEST_DYN_LINK)
+
+  enable_testing()
+  add_test(NAME gui_triangle_export_test COMMAND $<TARGET_FILE:gui_triangle_export_test>)
+
+  if(HSBA_RUN_TESTS_AFTER_BUILD)
+    add_custom_command(TARGET gui_triangle_export_test POST_BUILD
+      COMMAND ${CMAKE_CTEST_COMMAND} -V -R gui_triangle_export_test
+    )
+  endif()
+
+  # Lua policy through the C ABI (HsBaSetLuaPolicy and friends). Deliberately linked without
+  # HsBaSlicerUtils: the only evidence that counts is what a run started inside the DLL sees, since
+  # HsBaSlicerUtils is also statically linked into the REST executable and would carry its own copy.
+  add_executable(gui_lua_policy_cabi_test
+    GuiApi/lua_policy_cabi_test.cpp
+  )
+
+  target_link_libraries(gui_lua_policy_cabi_test
+      PRIVATE
+      DllHsBaSlicer
+      HsBaPipelineTypes
+      Boost::unit_test_framework
+  )
+
+  target_include_directories(gui_lua_policy_cabi_test PRIVATE ${CMAKE_SOURCE_DIR})
+  target_compile_definitions(gui_lua_policy_cabi_test PRIVATE BOOST_TEST_DYN_LINK)
+
+  enable_testing()
+  add_test(NAME gui_lua_policy_cabi_test COMMAND $<TARGET_FILE:gui_lua_policy_cabi_test>)
+
+  if(HSBA_RUN_TESTS_AFTER_BUILD)
+    add_custom_command(TARGET gui_lua_policy_cabi_test POST_BUILD
+      COMMAND ${CMAKE_CTEST_COMMAND} -V -R gui_lua_policy_cabi_test
+    )
+  endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# C++20 module smoke tests. Unlike the GuiApi tests these link ModuleHsBaSlicer
+# and drive the native class API via `import hsba.slicer;`, so they are gated on
+# the same feature probe (HSBA_SLICER_MODULE) that builds the module target. The
+# module propagates its FILE_SET/BMI through PUBLIC linking, exactly like the
+# lib_sample_module consumer.
+# ---------------------------------------------------------------------------
+if(HSBA_SLICER_MODULE AND TARGET ModuleHsBaSlicer)
+  add_executable(module_hsba_slicer_test
+      Module/hsba_slicer_module_test.cpp
+  )
+
+  target_link_libraries(module_hsba_slicer_test
+      PRIVATE
+      ModuleHsBaSlicer
+      HsBaPipelineTypes
+      Eigen3::Eigen
+      Boost::unit_test_framework
+  )
+
+  target_include_directories(module_hsba_slicer_test PRIVATE ${CMAKE_SOURCE_DIR})
+  target_compile_definitions(module_hsba_slicer_test PRIVATE BOOST_TEST_DYN_LINK)
+
+  enable_testing()
+  add_test(NAME module_hsba_slicer_test COMMAND $<TARGET_FILE:module_hsba_slicer_test>)
+
+  if(HSBA_RUN_TESTS_AFTER_BUILD)
+    add_custom_command(TARGET module_hsba_slicer_test POST_BUILD
+      COMMAND ${CMAKE_CTEST_COMMAND} -V -R module_hsba_slicer_test
+    )
+  endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -1670,4 +1958,15 @@ if(HSBA_BUILD_REST_API)
   target_compile_definitions(restapi_endpoint_http_test PRIVATE BOOST_TEST_DYN_LINK)
   enable_testing()
   add_test(NAME restapi_endpoint_http_test COMMAND $<TARGET_FILE:restapi_endpoint_http_test>)
+
+  # lua_policy_test ([lua] ini parsing, environment precedence, preset path containment and the rule
+  # that an uploaded script is never a host preset script)
+  add_executable(restapi_lua_policy_test
+    RestApi/lua_policy_test.cpp)
+  target_link_libraries(restapi_lua_policy_test PRIVATE
+    HsBaSlicerRestApi
+    Boost::unit_test_framework)
+  target_compile_definitions(restapi_lua_policy_test PRIVATE BOOST_TEST_DYN_LINK)
+  enable_testing()
+  add_test(NAME restapi_lua_policy_test COMMAND $<TARGET_FILE:restapi_lua_policy_test>)
 endif()

@@ -6,6 +6,7 @@
 	struct_json.hpp
 	struct_xml.hpp
 	LuaNewObject.hpp
+	LuaSandbox.hpp
 	LuaAnyObject.hpp
 	LuaAnyObject.cpp
 	LuaDllLoader.hpp

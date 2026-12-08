@@ -25,6 +25,12 @@ If `HSBA_BUILD_REST_API=ON` is set without the `rest-api` feature, configuration
 fails with a `FATAL_ERROR` telling you to enable it (the detection mirrors the
 existing `HSBA_COPL` pattern).
 
+A REST-enabled build also turns **text CSG off** by itself: `HSBA_ENABLE_TEXT_CSG` defaults to
+`AUTO`, and `AUTO` resolves to off once `HSBA_BUILD_REST_API=ON`. `USE_OCCT_DRAW` then stays
+undefined and the OCCT DRAW bridge is not compiled in at all (see
+[Text CSG is compiled out](#text-csg-is-compiled-out)). Pass `-DHSBA_ENABLE_TEXT_CSG=ON` to keep it
+anyway, which the configuration reports as a warning.
+
 The HTTP transport layer (`routes.cpp`) is the only part that needs
 cpp-httplib. The non-HTTP units (`content_negotiate`, `config_bridge`,
 `pipeline_executor`, `job_manager`, `server_config`, `auth_gate`, `upload_bridge`,
@@ -42,9 +48,10 @@ layer that stops compiling also breaks the test build.
 The server reads `restapi.ini` from its working directory (same convention as
 `logcfg.ini`); a copy is placed next to the executable at build time. Override
 the path with `--config <file>`. Command-line options override the ini values, and
-`HSBA_REST_AUTH_TOKEN` / `HSBA_REST_TLS_CERT` / `HSBA_REST_TLS_KEY` fill a value
-only when the ini left it empty (so an image can ship a token-free ini). A missing
-file is not an error — the built-in defaults apply.
+`HSBA_REST_AUTH_TOKEN` / `HSBA_REST_TLS_CERT` / `HSBA_REST_TLS_KEY` /
+`HSBA_LUA_POLICY` / `HSBA_LUA_PRESET_DIRS` fill a value only when the ini left it
+empty (so an image can ship a token-free ini). A missing file is not an error — the
+built-in defaults apply.
 
 | Section | Key | Default | Meaning |
 |---|---|---|---|
@@ -68,6 +75,8 @@ file is not an error — the built-in defaults apply.
 | `[upload]` | `max_request_mb` | `260` | Whole-body cap including multipart boundaries; raised to `max_file_mb + 4` when lower. |
 | `[upload]` | `max_total_mb` | `0` | Directory-wide size cap in MB; `0` = unlimited. |
 | `[upload]` | `sweep_interval_seconds` | `60` | Background reclaim period, clamped to `[5, 3600]`. |
+| `[lua]` | `policy` | `standard` | Confinement of caller-supplied Lua: `open` / `standard` / `strict`; empty lets `HSBA_LUA_POLICY` apply, see [Lua policy](#lua-policy). |
+| `[lua]` | `preset_dirs` | *(empty)* | `;` separated host directories whose Lua scripts keep full access; empty exempts nothing. |
 
 ## Format negotiation
 
@@ -84,7 +93,7 @@ are bridged through `param_reflect` reflection field-by-field (`config_bridge`).
 
 | Method | Path | Purpose | Underlying call |
 |---|---|---|---|
-| `GET` | `/api/health` | Liveness probe (status + uptime). | in-process |
+| `GET` | `/api/health` | Liveness probe (status, uptime, `text_csg`, `lua_policy`, `lua_preset_dirs` capability bits). | in-process |
 | `GET` | `/api/version` | Library version. | `HsBaGetVersionJson/Xml` |
 | `GET` | `/api/pipelines` | Supported pipeline kinds. | dispatch table |
 | `GET` | `/api/pipelines/{kind}/default-config` | Default config for a kind. | `HsBaCreateDefault*Config` |
@@ -106,8 +115,8 @@ are bridged through `param_reflect` reflection field-by-field (`config_bridge`).
 | `PUT` | `/api/params/{kind}/{key}` | Upsert a config into the ParamStore. | `HsBaSavePipelineParams` |
 | `GET` | `/api/params/{kind}/{key}` | Load a config from the ParamStore. | `HsBaLoadPipelineParams` |
 
-`{kind}` is one of: `fdm`, `sla`, `sls`, `slm`, `lom`, `tdp`, `waam`, `custom`,
-`filetransfer`.
+`{kind}` is one of: `fdm`, `sla`, `sls`, `slm`, `lom`, `tdp`, `waam`, `custom`, `filetransfer`,
+`machine`, `coating`.
 
 Spec-verbatim aliases are also served: `GET /api/kinds` (≡ `/api/pipelines`),
 `GET /api/config/default/{kind}` (≡ `/api/pipelines/{kind}/default-config`), and
@@ -154,6 +163,9 @@ never appears in `default-config`, body validation, proto messages or the parame
 A **spiral run** — `spiral_mode = 1` in the config of `fdm`, `tdp` or `waam` — additionally stores the
 one uninterrupted line it deposited, which `/geometry/path` below serves; the overview tells you
 whether to ask for it via `has_path`.
+The two post-processing kinds have no spiral switch: `machine` stores the whole tool path and
+`coating` the whole gun path — the path *is* their product — so with capture on, `has_path` comes
+back `1` (the one exception being a run that produced no pass at all).
 
 ### `GET /api/jobs/{id}/geometry`
 
@@ -192,7 +204,9 @@ will succeed, so a client never has to probe a run that deposited no continuous 
 Coordinates are millimetres and `xy` is flat `x0,y0,x1,y1,...` (to keep bodies small);
 `closed=1` marks a closed contour, `0` an open polyline. Slot meaning depends on the process: FDM
 fills all three; the SLA raft/bottom sheet appears **only in `fills` of layer 0**; SLS / SLM / LOM /
-TDP / WAAM provide `outlines` only.
+TDP / WAAM provide `outlines` only; for `machine` the `outlines` are the target CAD sections and the
+`fills` the material band to be ground away on that level; for `coating` the `outlines` are the
+plating envelope (`plating` mode) or the part section, and the `fills` the zone masks in effect.
 
 Geometry is readable only **after** the job reaches a terminal state (capture happens at the end of
 the pipeline). An out-of-range `{layer}` yields `404 layer index out of range` (with
@@ -298,13 +312,20 @@ attempt is rejected without the file system being touched at all.
 
 Besides a JSON/XML body, `POST /api/jobs/{kind}` accepts **`multipart/form-data`**: a part
 named `config` (JSON or XML, selected by that part's `Content-Type`) plus a part named
-`model` (the model file).
+`model` (the model file). A `coating` submit may add a third part named `color` carrying the
+authored colours (.obj with its .mtl, a coloured .ply, or - where the optional cgltf dependency is
+installed - a coloured .glb/.gltf).
 
 ```sh
 curl -X POST http://127.0.0.1:8080/api/jobs/fdm \
      -F 'config=@fdm.json;type=application/json' \
      -F 'model=@cube.stl'
 # 202 + Location: /api/jobs/job-7
+
+curl -X POST http://127.0.0.1:8080/api/jobs/coating \
+     -F 'config=@coating.json;type=application/json' \
+     -F 'model=@part.stl' \
+     -F 'color=@part.obj'
 ```
 
 Server-side order of operations:
@@ -315,13 +336,24 @@ Server-side order of operations:
    `model_path` (plus `model_name` when the struct declares it). The strings are copied
    into the `StringArena`, the same ownership model as `DeserializeConfig` — **never
    malloc'ed**.
-3. Register it in the upload pool and submit the job; the entry stays `in_use` until the
-   worker is done with it and is never reclaimed meanwhile.
+3. A `color` part is stored in the **same** per-job directory and reflected into
+   `color_source_path`; only `coating` declares that field, so any other kind answers 400.
+4. Register both files in the upload pool and submit the job; the entries stay `in_use`
+   until the worker is done with them and are never reclaimed meanwhile.
 
-Failure paths: `400` (missing `config`/`model` part, unparsable config, or a kind without
-`model_path` — e.g. `filetransfer`), `413` (model larger than `max_file_mb`), `429` (job
-queue full), `503` (`[upload] dir` not configured, or the pool is full). Every failure
-removes the file that was just written.
+Failure paths: `400` (missing `config`/`model` part, unparsable config, a kind without
+`model_path` — e.g. `filetransfer` — or a `color` part on a kind that cannot hold it), `413`
+(model or colour file larger than `max_file_mb`), `429` (job queue full), `503` (`[upload] dir`
+not configured, or the pool is full — note that a coating submit with colours occupies two pool
+slots), `500` (the file could not be written). Every failure removes the files that were just
+written.
+
+> An upload binds `model_path`, plus `color_source_path` for the optional `color` part of a coating
+> submit (reflection matches by name). `machine` therefore
+> reserves the upload landing spot for the **target CAD/mesh**; the measured point cloud cannot ride
+> along in the multipart body — publish it with `HsBaPublishModel` and reference it through
+> `scan_name`, or hand the server a reachable `scan_path`. With neither supplied `machine` grinds
+> only the nominal allowance and does not fail.
 
 ### Pool and retention policy
 
@@ -364,8 +396,12 @@ file named by `export_path`.
 The kinds differ in what they write but share one reporting path: `fdm` writes G-code text,
 `sla`/`sls`/`slm`/`lom`/`tdp` write a zip package (reported as `export_path`), `waam` writes a robot
 path as text, and `custom` writes whatever its script chooses, reporting it through
-`HsBa.setOutputPath`. SLS, SLM, LOM and 3DP have no built-in exporter and therefore require
-`export_lua_script`, and Custom requires `pipeline_lua_script` or `pipeline_lua_source` to run at
+`HsBa.setOutputPath`. `machine` writes the numeric-control program as text (its result field is
+called `output_path`; there is no `export_path`), and `coating` writes the robot program as text
+while its per-level mask images land in the `<stem>_masks/` directory beside it (reported as
+`mask_dir`, not served by the download endpoint). SLS, SLM, LOM and 3DP have no built-in exporter,
+so they require `export_lua_script`, and Custom requires `pipeline_lua_script` or
+`pipeline_lua_source` to run at
 all: without one the job ends `failed` and `output_path` stays empty, so the server never reports a
 file it did not write. A Custom script's own file is reachable only through `output_path`, because
 its result endpoint is taken by the return value.
@@ -373,7 +409,7 @@ its result endpoint is taken by the return value.
 The file branch puts only the last component of `output_path` into `Content-Disposition` — never the
 server-side directory — and falls back to the job id when that name contains a quote, a backslash or
 a control character; the inline-text branch sends no such header. The web console applies the same
-rule to pick the save name (adding the extension the kind writes — `.gcode`, `.zip`, `.txt` — when no
+rule to pick the save name (adding the extension the kind writes — `.gcode`, `.zip`, `.txt`, `.nc` — when no
 header arrived) and adds a **Preview** panel: a text result is rendered up to the first 64 KiB
 together with the whole file's byte and line counts, while a binary result is described by name and
 size only. This contract is covered by `tests/RestApi/endpoint_http_test.cpp` (the production route
@@ -426,7 +462,9 @@ node server.js --rest-url http://127.0.0.1:8080 --token "$HSBA_REST_AUTH_TOKEN"
 ```
 
 Because the proxy calls the API like any other client, the server behaves exactly as documented
-above — nothing here changes the endpoint, format, upload or authorization contracts.
+above — nothing here changes the endpoint, format, upload or authorization contracts. The console's
+Slicing panel offers a `Colour file` input next to the model file, fillable only while `coating` is
+selected, which is the third multipart part described above.
 
 ## Slicing flow
 
@@ -459,6 +497,140 @@ referenced by a job (upload delete), `413` model larger than `[upload] max_file_
 queue full, `503` ParamStore not configured / model upload disabled / upload pool full.
 `DELETE /api/jobs/{id}` and `DELETE /api/uploads/{id}` return `204` on success; `POST
 /api/jobs/{id}/cancel` returns `202` (the run is still unwinding, not already stopped).
+
+## Lua policy
+
+The `custom` endpoint accepts Lua from the caller: `pipeline_lua_source` is script text, and
+`pipeline_lua_script` is a path the server reads. Before this policy both ran in a full
+`luaL_openlibs` interpreter, where one `os.execute` is a shell at the privilege of the server
+process. The decision is now a conjunction of two independent levels — **process policy ∧ script
+origin** — so it is not "REST bans everything": scripts the host installed itself keep full access,
+and only a source that cannot be trusted is confined.
+
+| Level | Aliases | What an untrusted script loses |
+|---|---|---|
+| `open` | `none` / `off` | Nothing; byte for byte the older behaviour. Choose it only when every submitted script is yours. |
+| `standard` (default) | `default` | The `os` / `io` / `debug` / `package` libraries, so `require` and `loadlib` go with `package`, and `load` / `loadfile` / `dofile` / `loadstring` — which belong to `base` — are explicitly nilled as well; `HsBa.readFile` / `writeFile` and Zipper/Bit7zZipper `AddFile` / `Save` are confined to the job's directories. |
+| `strict` | | `standard` plus: the SQLite/MySQL/PostgreSQL adapters and `ParamStore` are not registered, and neither is the runtime DLL loader. |
+
+`debug` and `package` are removed *with* `os` and `io` on purpose: keep `package` and
+`require("io")` pulls the library back out of `_LOADED`, keep `debug` and `debug.getregistry()`
+rewrites the state's own confinement. The business operators of the `HsBa` table
+(slice/fill/support/export) are untouched — they are the feature.
+
+### Configuration
+
+The `[lua]` section of `restapi.ini`, or the `HSBA_LUA_POLICY` / `HSBA_LUA_PRESET_DIRS` environment
+variables (which apply only where the ini left the value empty, the same rule as
+`HSBA_REST_AUTH_TOKEN`):
+
+```ini
+[lua]
+policy = standard
+preset_dirs = C:\HsBa\pipelines;/srv/hsba/pipelines
+```
+
+The server calls `HsBaSetLuaPolicy()` once after `initialize()` and before it starts listening (a C
+ABI, see `DllHsBaSlicer/lua_policy.h`); an unrecognised name is a startup error (exit code 2) rather
+than a silent fall back to `open`. No field of a request body can influence the policy, and
+`ServerConfig` is not a channel for it either — being caller controlled is exactly the problem.
+
+### Preset script exemption
+
+Scripts under a directory in `preset_dirs` (`;` separated; a Windows drive prefix is not split) get
+the full environment even while the process is confined:
+
+- The verdict is taken on the *resolved* path (`canonical`, falling back to `weakly_canonical`), so
+  `..` escapes, relative paths, `/` versus `\` and drive-letter case cannot present a file outside a
+  directory as inside it, and the prefix comparison demands a real directory boundary
+  (`/LuaScriptsEvil` is not a child of `/LuaScripts`).
+- **Inline text is never trusted**, and it shares one interpreter with the script path of the same
+  run, so the weaker source decides: a `custom` job carrying `pipeline_lua_source` has its
+  `pipeline_lua_script` confined as well.
+- **`[upload] dir` is never a preset root**: the server marks it never-trusted at startup, otherwise a
+  client could upload a `.lua` file and then name its absolute path as a host preset script.
+- A `pipeline_lua_script` outside a preset root is not rejected — the job runs, it just runs confined,
+  which keeps the endpoint usable.
+- A confined run may read a preset directory and may not write it: a script must not be able to
+  replace an asset the host loads next time.
+- Precondition: the deployment must keep those directories unwritable to anyone with less privilege
+  than the server. The exemption means "this machine's own trusted assets".
+
+### File and archive domain
+
+While the `FS` / `PACK` bits are set, `HsBa.readFile` / `HsBa.writeFile` and the `Zipper` /
+`Bit7zZipper` `AddFile` / `Save` calls stay inside the directories the host registered for this run
+(`output_path`, the parent of `model_path` — that is, the job's own per-job upload subdirectory and its
+output directory). With nothing registered the process working directory is the confinement, so a run
+cannot widen itself by simply never registering. Reads and writes share one domain: an archive entry
+staged out of a host file is a read and the archive written out is a write, so a run holding either bit
+gets the same boundary on both halves. An escape raises a catchable Lua error that names
+`blocked by the Lua policy` instead of silently returning nil; the job fails with that reason and
+publishes no `output_path`.
+
+### Capability bits
+
+`GET /api/health` answers `"lua_policy": "open"|"standard"|"strict"|"custom"` and
+`"lua_preset_dirs": <count>`, so a client can hide the entry point instead of filing a job that is
+bound to fail. `custom` means somebody assembled a flag combination that is not one of the three
+presets. Both answers come from the image that creates the `lua_State` objects (the C ABI forwards
+into `LibHsBaSlicer`), which is also where the policy store lives.
+
+### What this is not
+
+- **No resource quota**: Lua cannot be interrupted safely, so `while true do end` still occupies a
+  worker. What is taken away is privilege, not availability; the latter stays with
+  `max_concurrent_jobs` / `max_jobs` / process and container isolation.
+- Pure Lua value operations (`string.dump` and friends), and the model and output content a confined
+  run can still legitimately read, are outside this scope.
+- A single machine DLL / CLI / module consumer that never calls the new ABI keeps what it has: the
+  default is `open`, no rebuild and no configuration change is needed.
+
+### Coverage
+
+- `tests/RestApi/lua_policy_test.cpp`: the `[lua]` section parsing and defaults, the environment override
+  precedence, preset-root prefix classification (`..` escapes, absolute against relative, drive letters and
+  separators, files that do not exist) and the exclusion of `[upload] dir`.
+- `tests/LuaSandbox/lua_sandbox_test.cpp`: in a confined process an `Untrusted` source cannot see
+  `os`/`io`/`debug`/`package`, a `Trusted` one (preset path) can see all four, and both can under `open`.
+- `tests/GuiApi/lua_policy_cabi_test.cpp`: the end-to-end proof through the C ABI — after this process calls
+  `HsBaSetLuaPolicy()`, the state created by `HsBaRunCustomPipeline()` sees that policy (a second copy of the
+  statically linked store would fail here).
+- `gui_custom_pipeline_test_confined`: the same test binary as a second ctest entry under
+  `HSBA_TEST_LUA_POLICY=strict` (the pattern of the `_single_thread` parity entries), showing that
+  confinement changes nothing for a script that touches no files.
+- `webui/test/e2e.test.js`: the `/api/health` capability bits, plus inline tightening, preset exemption,
+  preset-plus-inline taking the weaker source, the upload pool never being a preset root, and an
+  out-of-domain `writeFile` failing the job with a readable reason instead of publishing `output_path`.
+
+## Text CSG is compiled out
+
+A custom pipeline can describe its geometry as text instead of pointing at a model file:
+`HsBa.buildCsgModel(name, script)` feeds that text to OpenCASCADE's DRAW Test Harness, which is a
+full Tcl interpreter running inside this process. Nothing about it is sandboxed — `exec`, `open`,
+`source` and `file` are all reachable, so one request body is equivalent to a shell invocation on
+the server, and a script that trips an OCCT fault ends the whole process rather than the one job.
+A service that answers requests from the network must not offer that, so a REST-enabled build
+starts from `HSBA_ENABLE_TEXT_CSG=OFF` (which is what `AUTO` resolves to) and the feature is not
+compiled in at all:
+
+- `GET /api/health` answers `"text_csg": false`, so a client can hide the feature instead of
+  filing a job it knows will fail.
+- `HsBa.buildCsgModel` raises a catchable Lua error naming the DRAW Test Harness; the job fails
+  with that reason and no output path is published.
+- `HsBaTextCsgAvailable()` returns `0` and `HsBaBuildCsgModel()` refuses with a reason, so a host
+  over the C ABI sees the same answer as the HTTP layer.
+
+Nothing else changes: model files, the other pipelines and every other part of a Lua script still
+work. Text CSG and the [Lua policy](#lua-policy) are the two halves of one threat model, each
+covering its own surface: this switch removes the Tcl evaluation surface, that one takes `os`, `io`,
+`require` and the file API away from Lua a caller supplied. Both belong on before the `custom`
+endpoint stops being "a shell on the server for whoever writes the script" — with only CSG off,
+`pipeline_lua_source` can still `os.execute`, and with only the policy on, DRAW is still a full Tcl.
+
+To restore the feature in a deployment build, configure with `-DHSBA_ENABLE_TEXT_CSG=ON` (and keep
+the `text-csg` vcpkg manifest feature installed, which provides `opencascade[tcl]`). The
+configuration then prints a warning saying what was accepted.
 
 ## Security note
 

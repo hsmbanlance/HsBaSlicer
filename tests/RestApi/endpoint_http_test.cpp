@@ -29,6 +29,7 @@
 #define BOOST_TEST_MODULE RestApiEndpointHttpTest
 #include <boost/test/included/unit_test.hpp>
 
+#include "base/encoding_convert.hpp"
 #include "pipelinetypes/pipeline_types.h"
 
 #include "../../restapi/job_manager.hpp"
@@ -83,11 +84,11 @@ public:
      */
     std::string jsonPath(const std::string& file) const
     {
-        const std::u8string joined = (path_ / std::filesystem::u8path(file)).generic_u8string();
+        const std::u8string joined = (path_ / utf8_to_path(file)).generic_u8string();
         return std::string(reinterpret_cast<const char*>(joined.data()), joined.size());
     }
 
-    std::filesystem::path native(const std::string& file) const { return path_ / std::filesystem::u8path(file); }
+    std::filesystem::path native(const std::string& file) const { return path_ / utf8_to_path(file); }
 
 private:
     std::filesystem::path path_;
@@ -194,7 +195,7 @@ JobManager::Runner ArtifactPipeline(std::string content)
         const std::string target = fdm->output_path ? fdm->output_path : std::string();
         if (!target.empty())
         {
-            const std::filesystem::path file = std::filesystem::u8path(target);
+            const std::filesystem::path file = utf8_to_path(target);
             std::error_code ec;
             std::filesystem::create_directories(file.parent_path(), ec);
             std::ofstream out(file, std::ios::binary | std::ios::trunc);
@@ -398,7 +399,7 @@ JobManager::Runner PackagePipeline()
             }
             return outcome;
         }
-        const std::filesystem::path file = std::filesystem::u8path(target);
+        const std::filesystem::path file = utf8_to_path(target);
         std::error_code ec;
         std::filesystem::create_directories(file.parent_path(), ec);
         if (target.find("corrupt") != std::string::npos)
@@ -591,7 +592,7 @@ private:
 /** @brief The upload pool file of @p job_id, following the server's own layout. */
 std::filesystem::path UploadedModel(const EndpointServer& srv, const std::string& job_id)
 {
-    return std::filesystem::u8path(srv.uploadRoot()) / job_id / "cube.stl";
+    return utf8_to_path(srv.uploadRoot()) / job_id / "cube.stl";
 }
 }  // namespace
 

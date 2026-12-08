@@ -6,7 +6,9 @@
  * case talks to the genuine C++ binary, so it covers the parts only the real server can
  * prove: the actual JSON member names, the health/version handshake of a fresh process, and -
  * most importantly - genuine slicing runs. Every pipeline that writes a file is submitted and
- * checked, because a console that only lists endpoints has proved nothing.
+ * checked, because a console that only lists endpoints has proved nothing. One suite covers models
+ * built from text CSG (no mesh file at all), which is the only way the OCCT DRAW bridge gets
+ * exercised from out here. The CSG cases need no download either, so they run offline.
  *
  * The model is the same public-domain Stanford Bunny the samples build downloads (see
  * samples/FDM/CMakeLists.txt, which fetches this exact URL into this exact path): the test reuses
@@ -37,7 +39,7 @@ import { startConsole } from "../server.js";
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const EXE_NAME = process.platform === "win32" ? "HsBaSlicerRestServer.exe" : "HsBaSlicerRestServer";
 const SEARCH_ROOTS = ["out/build", "out/install", "build"];
-const EXPECTED_KINDS = ["fdm", "sla", "sls", "slm", "lom", "tdp", "waam", "custom", "filetransfer"];
+const EXPECTED_KINDS = ["fdm", "sla", "sls", "slm", "lom", "tdp", "waam", "custom", "filetransfer", "machine", "coating"];
 
 /** @brief Lower is better: a Release tree first, an unknown layout second, a Debug build last. */
 function buildRank(candidate) {
@@ -77,16 +79,48 @@ function findRestServer() {
   return ordered[0] || null;
 }
 
+/**
+ * Ports global fetch refuses to connect to. This mirrors the screen in server.test.js, where the reasoning
+ * is written up. It is repeated rather than shared because Node's default test discovery executes every
+ * file under test/, so a helper module there would report as a test file of its own.
+ */
+const BLOCKED_PORTS = new Set([1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061, 6665, 6666, 6667, 6668, 6669, 6697, 10080]);
+
+/** @brief Whether fetch will agree to reach a port; a blocked one would fail every case from the first fetch. */
+function isFetchablePort(port) {
+  return Number.isInteger(port) && port >= 1024 && !BLOCKED_PORTS.has(port);
+}
+
 /** @brief Reserve a free loopback port, then release it for the child process. */
 async function freePort() {
-  const probe = net.createServer();
-  await new Promise((resolve, reject) => {
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", resolve);
-  });
-  const { port } = probe.address();
-  await new Promise((resolve) => probe.close(() => resolve()));
-  return port;
+  for (let attempt = 0; attempt < 8; ++attempt) {
+    const probe = net.createServer();
+    await new Promise((resolve, reject) => {
+      probe.once("error", reject);
+      probe.listen(0, "127.0.0.1", resolve);
+    });
+    const { port } = probe.address();
+    await new Promise((resolve) => probe.close(() => resolve()));
+    if (isFetchablePort(port)) {
+      return port;
+    }
+    // The number goes into the child's ini and into every URL this suite fetches, so a blocked port is
+    // not merely awkward here: waitForHealth would poll a refused destination until its timeout expired.
+  }
+  throw new Error("no ephemeral port outside the fetch blocked range");
+}
+
+/** @brief startConsole on an ephemeral port, asking for another one fetch is willing to reach. */
+async function startFetchableConsole(options) {
+  for (let attempt = 0; attempt < 8; ++attempt) {
+    const server = await startConsole(options);
+    if (isFetchablePort(server.address()?.port ?? 0)) {
+      return server;
+    }
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(() => resolve()));
+  }
+  throw new Error("no ephemeral port outside the fetch blocked range");
 }
 
 /**
@@ -321,6 +355,23 @@ const OUTPUT_PIPELINES = [
     // The script counts layers itself, so only a lower bound is claimed here.
     minLayers: 2,
   },
+  {
+    // Post-processing needs no export script and no scan either: without a measurement the machine
+    // still plans the nominal allowance band, so the bunny alone is a runnable request.
+    kind: "machine",
+    file: "machine.nc",
+    config: (model) => ({ layer_height: model.layer }),
+    // The topmost level can fall above the part, so the plan may hold one empty level less.
+    minLayers: 2,
+  },
+  {
+    // Coating stacks levels by spray pitch rather than by layer height, and writes the per-level
+    // zone masks beside the program.
+    kind: "coating",
+    file: "coating.txt",
+    config: (model) => ({ spray_pitch: model.layer }),
+    minLayers: 2,
+  },
 ];
 
 /**
@@ -350,6 +401,143 @@ function local(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+/** @brief The eight corners of a 6×6×6 cube, in the order the C++ coating tests use. */
+const BOX_CORNERS = [
+  [0, 0, 0], [6, 0, 0], [6, 6, 0], [0, 6, 0],
+  [0, 0, 6], [6, 0, 6], [6, 6, 6], [0, 6, 6],
+];
+
+/**
+ * @brief That cube as a plain ASCII STL — a format that cannot carry a colour, which is the point.
+ *
+ * The face normals are filler: libigl takes the geometry from the vertex triples, exactly as the
+ * `tests/GuiApi` cube fixtures do.
+ */
+function boxStl() {
+  const facets = [
+    [0, 3, 2], [0, 2, 1], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4],
+    [2, 3, 7], [2, 7, 6], [0, 4, 7], [0, 7, 3], [1, 2, 6], [1, 6, 5],
+  ];
+  const facet = (tri) => "  facet normal 0.0 0.0 1.0\n    outer loop\n"
+    + tri.map((v) => `      vertex ${BOX_CORNERS[v].join(" ")}\n`).join("")
+    + "    endloop\n  endfacet\n";
+  return "solid box\n" + facets.map(facet).join("") + "endsolid box\n";
+}
+
+/** @brief The same cube cut at z=3: twelve vertices, the lower shell red, the upper one blue. */
+const COLOUR_BOX_VERTS = [
+  [0, 0, 0], [6, 0, 0], [6, 6, 0], [0, 6, 0],
+  [0, 0, 3], [6, 0, 3], [6, 6, 3], [0, 6, 3],
+  [0, 0, 6], [6, 0, 6], [6, 6, 6], [0, 6, 6],
+];
+const COLOUR_BOX_RED = [[0, 2, 1], [0, 3, 2], [0, 1, 5], [0, 5, 4], [3, 7, 6], [3, 6, 2], [0, 4, 7], [0, 7, 3], [1, 2, 6], [1, 6, 5]];
+const COLOUR_BOX_BLUE = [[4, 5, 9], [4, 9, 8], [7, 11, 10], [7, 10, 6], [4, 8, 11], [4, 11, 7], [5, 6, 10], [5, 10, 9], [8, 9, 10], [8, 10, 11]];
+
+/**
+ * @brief The authored colour source: one closed .ply whose 20 triangles each carry an rgb triplet.
+ *
+ * Triangles and not quads on purpose: libigl triangulates a polygonal ply face while the colour table
+ * keeps one row per *declared* face, so quads would pair each triangle with the wrong colour. Red is
+ * declared first, which is what fixes the channel order the assertions below read back.
+ */
+function colourPly() {
+  const header = "ply\nformat ascii 1.0\n"
+    + "element vertex 12\nproperty float x\nproperty float y\nproperty float z\n"
+    + "element face 20\nproperty list uchar int vertex_indices\n"
+    + "property uchar red\nproperty uchar green\nproperty uchar blue\n"
+    + "end_header\n";
+  const faces = (tris, rgb) => tris.map((tri) => `3 ${tri.join(" ")} ${rgb.join(" ")}`).join("\n") + "\n";
+  return header + COLOUR_BOX_VERTS.map((v) => v.join(" ")).join("\n") + "\n"
+    + faces(COLOUR_BOX_RED, [255, 0, 0]) + faces(COLOUR_BOX_BLUE, [0, 0, 255]);
+}
+
+/** @brief Little-endian float32 block of a glTF buffer (the format is fixed little endian). */
+function glbFloats(values) {
+  return Buffer.from(new Float32Array(values).buffer);
+}
+
+/** @brief Little-endian uint16 index block. */
+function glbUshorts(values) {
+  return Buffer.from(new Uint16Array(values).buffer);
+}
+
+/**
+ * @brief Wrap a glTF description and its buffer 0 in the .glb container (JSON chunk, then BIN chunk).
+ *
+ * The JSON chunk is space padded and the BIN chunk zero padded to a multiple of four, which is what
+ * the spec asks for and what the reader relies on when it locates the second chunk.
+ */
+function glbContainer(json, bin) {
+  const jsonBuf = Buffer.from(json, "utf8");
+  const jsonChunk = Buffer.concat([jsonBuf, Buffer.alloc((4 - (jsonBuf.length % 4)) % 4, 0x20)]);
+  const binChunk = Buffer.concat([bin, Buffer.alloc((4 - (bin.length % 4)) % 4, 0)]);
+  const header = Buffer.alloc(12);
+  header.writeUInt32LE(0x46546c67, 0); // "glTF"
+  header.writeUInt32LE(2, 4); // version
+  header.writeUInt32LE(12 + 8 + jsonChunk.length + 8 + binChunk.length, 8);
+  const jsonHead = Buffer.alloc(8);
+  jsonHead.writeUInt32LE(jsonChunk.length, 0);
+  jsonHead.writeUInt32LE(0x4e4f534a, 4); // "JSON"
+  const binHead = Buffer.alloc(8);
+  binHead.writeUInt32LE(binChunk.length, 0);
+  binHead.writeUInt32LE(0x004e4942, 4); // "BIN\0"
+  return Buffer.concat([header, jsonHead, jsonChunk, binHead, binChunk]);
+}
+
+/**
+ * @brief The same 6 mm cube as an authored .glb: y-up, one material per shell, both shells in one mesh.
+ *
+ * glTF measures height along +Y while the machine coats along +Z, so the box grows along +Y and spans
+ * -Z for depth; the colour reader is what turns it back into the heights the zones are written in. Two
+ * named materials instead of vertex colours, because the middle ring belongs to both shells and a
+ * per-vertex colour would blend a third channel out of the shared corners.
+ */
+function colourGlb() {
+  const verts = [
+    [0, 0, 0], [6, 0, 0], [6, 0, -6], [0, 0, -6],
+    [0, 3, 0], [6, 3, 0], [6, 3, -6], [0, 3, -6],
+    [0, 6, 0], [6, 6, 0], [6, 6, -6], [0, 6, -6],
+  ];
+  const lower = [
+    0, 3, 2, 0, 2, 1, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7,
+  ];
+  const upper = [
+    8, 9, 10, 8, 10, 11, 4, 5, 9, 4, 9, 8, 5, 6, 10, 5, 10, 9, 6, 7, 11, 6, 11, 10, 7, 4, 8, 7, 8, 11,
+  ];
+  const pos = glbFloats(verts.flat());
+  const lowerBin = glbUshorts(lower);
+  const upperBin = glbUshorts(upper);
+  const bin = Buffer.concat([lowerBin, upperBin, pos]);
+  const json = JSON.stringify({
+    asset: { version: "2.0" },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    meshes: [{
+      primitives: [
+        { attributes: { POSITION: 2 }, indices: 0, material: 0, mode: 4 },
+        { attributes: { POSITION: 2 }, indices: 1, material: 1, mode: 4 },
+      ],
+    }],
+    materials: [
+      { name: "red", pbrMetallicRoughness: { baseColorFactor: [0.9, 0.1, 0.1, 1] } },
+      { name: "blue", pbrMetallicRoughness: { baseColorFactor: [0.1, 0.1, 0.9, 1] } },
+    ],
+    buffers: [{ byteLength: bin.length }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: lowerBin.length },
+      { buffer: 0, byteOffset: lowerBin.length, byteLength: upperBin.length },
+      { buffer: 0, byteOffset: lowerBin.length + upperBin.length, byteLength: pos.length },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5123, count: lower.length, type: "SCALAR" },
+      { bufferView: 1, componentType: 5123, count: upper.length, type: "SCALAR" },
+      { bufferView: 2, componentType: 5126, count: verts.length, type: "VEC3", min: [0, 0, -6], max: [6, 6, 0] },
+    ],
+  });
+  return glbContainer(json, bin);
+}
+
 describe("end to end with a real HsBaSlicerRestServer", () => {
   if (!serverPath) {
     it("is skipped without a restapi build", { skip: "no HsBaSlicerRestServer binary (build with HSBA_BUILD_REST_API=ON or set HSBA_REST_SERVER)" }, () => {});
@@ -361,13 +549,19 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
   let consoleServer;
   let restBase;
   let output = "";
+  // Paths the Lua confinement suite needs after the server is already running: the pool the
+  // multipart cases upload into (never exemptable) and the host directory [lua] preset_dirs names.
+  let uploadsDir;
+  let presetsDir;
 
   before(async () => {
     tempDir = await mkdtemp(path.join(os.tmpdir(), "hsba-webui-e2e-"));
     const port = await freePort();
     // Multipart uploads stay enabled: the pipeline cases submit config+model the same way
     // the console's upload form does, so the pool also has to hand the file to the worker.
-    const uploadsDir = toPosix(path.join(tempDir, "uploads"));
+    uploadsDir = toPosix(path.join(tempDir, "uploads"));
+    presetsDir = toPosix(path.join(tempDir, "presets"));
+    await mkdir(presetsDir, { recursive: true });
     const ini = [
       "[server]",
       "host = 127.0.0.1",
@@ -376,10 +570,17 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
       "max_concurrent_jobs = 1",
       "[upload]",
       `dir = ${uploadsDir}`,
-      "max_files = 4",
+      // Eight slots cover the sample model plus the coating runs of two files each (geometry plus colour
+      // source, .ply and .glb); the pool must not reclaim any of them mid-suite.
+      "max_files = 8",
       "max_file_mb = 32",
       "[paramstore]",
       "backend =",
+      // The confinement the suite asserts: the default policy, and a preset list that deliberately
+      // includes the upload pool, so a case can prove the pool is excluded rather than merely unlisted.
+      "[lua]",
+      "policy = standard",
+      `preset_dirs = ${presetsDir};${uploadsDir}`,
       "",
     ].join("\n");
     const iniPath = path.join(tempDir, "restapi.ini");
@@ -394,7 +595,7 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
 
     restBase = `http://127.0.0.1:${port}`;
     await waitForHealth(restBase, child, () => output);
-    consoleServer = await startConsole({ restUrl: restBase, host: "127.0.0.1", port: 0 });
+    consoleServer = await startFetchableConsole({ restUrl: restBase, host: "127.0.0.1", port: 0 });
   });
 
   after(async () => {
@@ -438,6 +639,11 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
     const healthBody = await health.json();
     assert.equal(healthBody.status, "ok");
     assert.ok(Number(healthBody.uptime_seconds) >= 0);
+    // The confinement the server installed at startup, answered by the binary itself rather than by the
+    // ini it was handed: a console can only hide a feature it can see is missing.
+    assert.equal(healthBody.lua_policy, "standard");
+    assert.ok(Number.isInteger(healthBody.lua_preset_dirs) && healthBody.lua_preset_dirs >= 1,
+              JSON.stringify(healthBody));
 
     const version = await fetch(`${consoleUrlOf()}/api/version`);
     assert.equal(version.status, 200);
@@ -512,6 +718,22 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
     assert.equal(response.status, 400);
     const payload = await response.json();
     assert.match(payload.message, /accepts no model file/);
+  });
+
+  it("rejects a colour part for a pipeline kind that declares no colour field", async () => {
+    // FDM takes a model part, so this request clears the first binding and fails on the second: the
+    // refusal is the point, and both uploaded files have to be gone again with it.
+    const form = new FormData();
+    form.set("config", new Blob(['{"layer_height": 0.2}'], { type: "application/json" }), "config.json");
+    form.set("model", new Blob([boxStl()], { type: "model/stl" }), "box.stl");
+    form.set("color", new Blob([colourPly()], { type: "model/ply" }), "box.ply");
+    const response = await fetch(`${consoleUrlOf()}/api/jobs/fdm`, { method: "POST", body: form });
+    assert.equal(response.status, 400);
+    const payload = await response.json();
+    assert.match(payload.message, /accepts no colour file/);
+
+    const uploads = await (await fetch(`${consoleUrlOf()}/api/uploads`)).json();
+    assert.equal(uploads.count, 0, JSON.stringify(uploads));
   });
 
   describe("slices the model the samples download", () => {
@@ -915,6 +1137,472 @@ describe("end to end with a real HsBaSlicerRestServer", () => {
 
       const result = await fetch(`${consoleUrlOf()}/api/jobs/${accepted.id}/result`);
       assert.equal(result.status, 409);
+    });
+  });
+
+  /**
+   * Coating from two uploaded files: geometry from a plain .stl, colours from an authored .ply or .glb.
+   *
+   * This is the only case that runs the whole colour path in one real process — the multipart part
+   * reaches the upload pool, the reflected field gets the stored path, ColoredMesh reads it, and the
+   * exported masks are split per channel. The paired case without the colour file is what proves the
+   * second part (and nothing else) made that run possible: an .stl cannot carry a colour, so the
+   * pipeline has to refuse it.
+   */
+  describe("paints a coating run from an uploaded colour source", () => {
+    const zones = JSON.stringify([
+      { name: "lower", offset: 0.1, z_from: 0, z_to: 3, color: "#ff0000" },
+      { name: "upper", offset: 0.3, z_from: 3, z_to: 6, color: "#0000ff" },
+    ]);
+
+    /** @brief The coating request, minus the two paths the server fills in from the upload parts. */
+    const colourConfig = (outputPath, zonesJson = zones) => ({
+      model_name: "colourbox",
+      output_path: outputPath,
+      spray_pitch: 1,
+      spray_standoff: 2,
+      samples_per_turn: 16,
+      export_mask_images: 1,
+      zones_json: zonesJson,
+    });
+
+    /** @brief The mask directory the exporter derives from the program path it was given. */
+    const maskDirOf = (outputPath) => path.join(path.dirname(outputPath), `${path.basename(outputPath, ".txt")}_masks`);
+
+    it("splits the ink by channel from a second uploaded file", async () => {
+      const outputPath = toPosix(path.join(tempDir, "colour", "coating-colour.txt"));
+      await mkdir(path.dirname(outputPath), { recursive: true });
+      const ply = colourPly();
+      const form = new FormData();
+      form.set(
+        "config",
+        new Blob([JSON.stringify(colourConfig(outputPath))], { type: "application/json" }),
+        "config.json",
+      );
+      form.set("model", new Blob([boxStl()], { type: "model/stl" }), "box.stl");
+      form.set("color", new Blob([ply], { type: "model/ply" }), "box.ply");
+
+      const submit = await fetch(`${consoleUrlOf()}/api/jobs/coating`, { method: "POST", body: form });
+      const submitBody = await submit.text();
+      assert.equal(submit.status, 202, submitBody);
+      const accepted = JSON.parse(submitBody);
+
+      const job = await waitForTerminalJob(consoleUrlOf(), accepted.id);
+      assert.equal(job.state, "success", job.error_message);
+      assert.equal(job.output_path, outputPath);
+      assert.ok((await readFile(outputPath, "utf8")).length > 0, "the coating program is empty");
+
+      // Both files are the pool's, stored under one job directory, and the colour bytes survived the
+      // proxy unchanged.
+      const uploads = await (await fetch(`${consoleUrlOf()}/api/uploads`)).json();
+      const mine = uploads.uploads.filter((entry) => entry.job_id === accepted.id);
+      assert.equal(mine.length, 2, JSON.stringify(mine));
+      assert.deepEqual(local(mine.map((entry) => entry.file_name).sort()), ["box.ply", "box.stl"]);
+      assert.equal(path.dirname(mine[0].path), path.dirname(mine[1].path));
+      const stored = mine.find((entry) => entry.file_name === "box.ply");
+      assert.equal(await readFile(stored.path, "utf8"), ply);
+
+      // The two named colours became two channels beside the whole-part masks.
+      const maskDir = maskDirOf(outputPath);
+      assert.ok(existsSync(maskDir), `${maskDir} was not written`);
+      const dirs = readdirSync(maskDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort();
+      assert.deepEqual(dirs, ["ch00-ff0000", "ch01-0000ff"], JSON.stringify(dirs));
+      const manifest = JSON.parse(await readFile(path.join(maskDir, "channels.json"), "utf8"));
+      assert.deepEqual(local(manifest.channels.map((channel) => channel.name)), ["#ff0000", "#0000ff"]);
+      assert.deepEqual(local(manifest.channels.map((channel) => channel.dir)), dirs);
+      // Six levels at a 1 mm pitch over the 6 mm cube; each band paints its own three of them.
+      assert.deepEqual(local(manifest.channels.map((channel) => channel.levels)), [6, 6]);
+      assert.deepEqual(local(manifest.channels.map((channel) => channel.images)), [3, 3]);
+      for (const dir of dirs) {
+        const images = readdirSync(path.join(maskDir, dir)).filter((name) => name.endsWith(".png"));
+        assert.equal(images.length, 3, `${dir} holds ${images.length} images`);
+        const png = await readFile(path.join(maskDir, dir, images[0]));
+        assert.deepEqual([...png.subarray(1, 4)], [0x50, 0x4e, 0x47], `${images[0]} is not a PNG`);
+      }
+    });
+
+    /**
+     * @brief The upload path the docs promise for an authored .glb: same cube, inks named after the
+     * materials, and the binary has to survive the proxy byte for byte for the reader to see it at all.
+     *
+     * A server binary built without the optional cgltf reader refuses the extension by name; that answer
+     * is a build attribute rather than a regression, so the case skips on it instead of failing.
+     */
+    it("paints the same bands from an uploaded .glb", async (t) => {
+      const outputPath = toPosix(path.join(tempDir, "colour", "coating-glb.txt"));
+      await mkdir(path.dirname(outputPath), { recursive: true });
+      const glb = colourGlb();
+      const glbZones = JSON.stringify([
+        { name: "lower", offset: 0.1, z_from: 0, z_to: 3, color: "red" },
+        { name: "upper", offset: 0.3, z_from: 3, z_to: 6, color: "blue" },
+      ]);
+      const form = new FormData();
+      form.set(
+        "config",
+        new Blob([JSON.stringify(colourConfig(outputPath, glbZones))], { type: "application/json" }),
+        "config.json",
+      );
+      form.set("model", new Blob([boxStl()], { type: "model/stl" }), "box.stl");
+      form.set("color", new Blob([glb], { type: "model/gltf-binary" }), "box.glb");
+
+      const submit = await fetch(`${consoleUrlOf()}/api/jobs/coating`, { method: "POST", body: form });
+      const submitBody = await submit.text();
+      assert.equal(submit.status, 202, submitBody);
+      const accepted = JSON.parse(submitBody);
+
+      const job = await waitForTerminalJob(consoleUrlOf(), accepted.id);
+      const message = job.error_message || "";
+      if (job.state === "failed" && /colour source/.test(message) && !/\.glb/.test(message)) {
+        t.skip("this server binary has no glTF colour reader (built without cgltf)");
+        return;
+      }
+      assert.equal(job.state, "success", message);
+      assert.equal(job.output_path, outputPath);
+
+      // Multipart kept every byte of the container, so the reader was handed the file the test built.
+      const uploads = await (await fetch(`${consoleUrlOf()}/api/uploads`)).json();
+      const mine = uploads.uploads.filter((entry) => entry.job_id === accepted.id);
+      assert.deepEqual(local(mine.map((entry) => entry.file_name).sort()), ["box.glb", "box.stl"]);
+      const stored = mine.find((entry) => entry.file_name === "box.glb");
+      assert.ok(stored, `no stored .glb among ${JSON.stringify(mine)}`);
+      assert.ok((await readFile(stored.path)).equals(glb), "the proxy changed the uploaded bytes");
+
+      // The materials became the ink names the zones asked for, one band per shell like the .ply run.
+      const maskDir = maskDirOf(outputPath);
+      assert.ok(existsSync(maskDir), `${maskDir} was not written`);
+      const dirs = readdirSync(maskDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort();
+      assert.deepEqual(dirs, ["ch00-red", "ch01-blue"], JSON.stringify(dirs));
+      for (const dir of dirs) {
+        const images = readdirSync(path.join(maskDir, dir)).filter((name) => name.endsWith(".png"));
+        assert.equal(images.length, 3, `${dir} holds ${images.length} images`);
+      }
+      const manifest = JSON.parse(await readFile(path.join(maskDir, "channels.json"), "utf8"));
+      assert.deepEqual(local(manifest.channels.map((channel) => channel.name)), ["red", "blue"]);
+      assert.deepEqual(local(manifest.channels.map((channel) => channel.images)), [3, 3]);
+    });
+
+    it("refuses the same zones when no colour file came along", async () => {
+      const outputPath = toPosix(path.join(tempDir, "colour", "coating-nocolour.txt"));
+      const form = new FormData();
+      form.set(
+        "config",
+        new Blob([JSON.stringify(colourConfig(outputPath))], { type: "application/json" }),
+        "config.json",
+      );
+      form.set("model", new Blob([boxStl()], { type: "model/stl" }), "box.stl");
+
+      const submit = await fetch(`${consoleUrlOf()}/api/jobs/coating`, { method: "POST", body: form });
+      const submitBody = await submit.text();
+      assert.equal(submit.status, 202, submitBody);
+      const job = await waitForTerminalJob(consoleUrlOf(), JSON.parse(submitBody).id);
+      assert.equal(job.state, "failed", JSON.stringify(job));
+      // Not a silent colourless run: the zone asked for a colour and the only source on hand is an
+      // .stl, which cannot hold one.
+      assert.match(job.error_message, /colour source/, job.error_message);
+      assert.match(job.error_message, /\.obj/, job.error_message);
+      assert.equal(job.output_path, "");
+      assert.ok(!existsSync(outputPath), `${outputPath} exists although the run failed`);
+      assert.ok(!existsSync(maskDirOf(outputPath)), "masks were written for a run that never resolved a colour");
+    });
+  });
+
+  /**
+   * Text CSG: a custom pipeline whose model is built from DRAW commands instead of a mesh file.
+   *
+   * This is the only suite here that needs no uploaded model and no download - the geometry comes
+   * from the request body - so it also proves the `model_path` really is optional for a pipeline
+   * that can describe its own part. Every case asserts numbers that only the shape itself can
+   * produce (volume, bounding box, layer count), because "the job said success and wrote bytes"
+   * would still hold if the CSG step had silently been skipped.
+   *
+   * A REST server build compiles the DRAW bridge out by default, so these cases skip instead of
+   * running: `text_csg` on the probe is the build's own answer, which keeps a skip from masking a
+   * regression in a build that does have the feature.
+   */
+  describe("builds models from text CSG", () => {
+    const CSG_SCRIPT = sampleScript("Custom/scripts/my_csg_pipeline.lua");
+
+    /** @brief Cached answer of the server's capability probe (see the suite doc comment). */
+    let textCsgSupported;
+    async function serverSupportsTextCsg() {
+      if (textCsgSupported === undefined) {
+        const health = await fetch(`${consoleUrlOf()}/api/health`);
+        textCsgSupported = (await health.json()).text_csg === true;
+      }
+      return textCsgSupported;
+    }
+
+    /** @brief Skip the calling case when this server binary has no Tcl interpreter to run the script. */
+    async function requireTextCsg(t) {
+      if (await serverSupportsTextCsg())
+        return true;
+      t.skip("text CSG is compiled out of this server build (HSBA_ENABLE_TEXT_CSG resolved to OFF)");
+      return false;
+    }
+
+    /**
+     * @brief Submit one custom job that builds its model from the given CSG text.
+     *
+     * The script file stays the sample's; only `machine.csg_script` varies, which is what the
+     * sample is written for. A Lua long bracket wraps the DRAW text so nothing in it needs
+     * escaping, and the layer heights are chosen so the expected layer counts are exact.
+     * The text has to leave its shape in the DRAW variable `result` - that is the name the bridge
+     * reads back - which is why the cases below name their last primitive accordingly.
+     */
+    async function submitCsgJob(name, csg) {
+      const outputPath = toPosix(path.join(tempDir, "csg", `${name}.gcode`));
+      await mkdir(path.dirname(outputPath), { recursive: true });
+      const config = {
+        output_path: outputPath,
+        pipeline_lua_script: CSG_SCRIPT,
+        pipeline_lua_source:
+          `machine = { layer_height = 2, first_layer_height = 2, csg_script = [==[${csg}]==] }\n`,
+        entry_func: "run_pipeline",
+      };
+      const submit = await fetch(`${consoleUrlOf()}/api/jobs/custom`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(config),
+      });
+      const submitBody = await submit.text();
+      assert.equal(submit.status, 202, submitBody);
+      return { id: JSON.parse(submitBody).id, outputPath };
+    }
+
+    /** @brief The `; csg_volume=` / `; model_size=` the run itself put at the head of its G-code. */
+    async function gcodeHeader(filePath) {
+      const text = await readFile(filePath, "utf8");
+      const volume = /csg_volume=([\d.]+)/.exec(text);
+      const size = /model_size=([\d.]+)x([\d.]+)x([\d.]+) mm/.exec(text);
+      assert.ok(volume && size, `the run left no CSG header in ${filePath}:\n${text.slice(0, 200)}`);
+      return { text, volume: Number(volume[1]), size: size.slice(1, 4).map(Number) };
+    }
+
+    /** @brief Assert a job ended failed, and that neither a path nor a file was published for it. */
+    async function assertRejectedJob(id, outputPath) {
+      const job = await waitForTerminalJob(consoleUrlOf(), id);
+      assert.equal(job.state, "failed", JSON.stringify(job));
+      // The reason has to survive HTTP, the C ABI and two Lua frames, or a client only learns the
+      // job died. "CSG" is what both bridge failures (script error, no shape returned) report.
+      assert.match(job.error_message, /CSG/, job.error_message);
+      assert.equal(job.output_path, "", `${job.error_message} still published ${outputPath}`);
+      assert.ok(!existsSync(outputPath), `${outputPath} exists although the run failed`);
+      const result = await fetch(`${consoleUrlOf()}/api/jobs/${id}/result`);
+      assert.equal(result.status, 409);
+      return job;
+    }
+
+    it("slices a CSG box into the gcode it reports", async (t) => {
+      if (!(await requireTextCsg(t))) return;
+      // 12 mm tall at 2 mm layers (first layer 2 mm) is 1 + ceil(10 / 2) layers, and a 60x40x12
+      // box is exactly 28800 mm^3 - so both the shape and the layering are pinned down.
+      const { id, outputPath } = await submitCsgJob("plate", "box result 60 40 12");
+      const job = await waitForTerminalJob(consoleUrlOf(), id);
+      assert.equal(job.state, "success", job.error_message);
+      assert.equal(job.output_path, outputPath);
+      assert.equal(job.total_layers, 6, `a 12 mm box sliced into ${job.total_layers} layers`);
+
+      const header = await gcodeHeader(outputPath);
+      assert.ok(Math.abs(header.volume - 28800) < 0.01, `CSG volume ${header.volume} is not 28800 mm^3`);
+      assert.deepEqual(header.size, [60, 40, 12]);
+      // The header is only what the script claims about itself. The coordinates the printer will
+      // move to are the evidence: extruding moves across the whole 60x40 footprint, never far
+      // outside it, and Z reaching up through the 12 mm of the box.
+      const moves = header.text.split("\n").filter((line) => /^G1 X.*E\d/.test(line));
+      // Outlines alone (two walls over six layers) are a few dozen moves; the filled plate the
+      // sample asks for is thousands. This is what says the fill ran.
+      assert.ok(moves.length >= 500, `only ${moves.length} extruding moves for a 60x40 plate`);
+      const word = (line, letter) => Number(new RegExp(`${letter}(-?[\\d.]+)`).exec(line)[1]);
+      const xs = moves.map((line) => word(line, "X"));
+      const ys = moves.map((line) => word(line, "Y"));
+      const zs = header.text.split("\n").filter((line) => /\bZ[\d.]+/.test(line)).map((line) => word(line, "Z"));
+      // An extrusion has width, so its centre line sits half a line width (0.45 mm) on either side
+      // of the model edge - measured on a real run at -0.201..60.201. Anything beyond one whole
+      // line width is no longer this box.
+      const reach = (values, size) => {
+        const lo = Math.min(...values);
+        const hi = Math.max(...values);
+        assert.ok(lo >= -0.45 && hi <= size + 0.45, `the print spans ${lo}..${hi}, off a ${size} mm box`);
+        assert.ok(hi - lo > size - 0.5, `only ${hi - lo} mm of ${size} was printed`);
+      };
+      reach(xs, 60);
+      reach(ys, 40);
+      assert.ok(Math.max(...zs) > 8 && Math.max(...zs) <= 12.001, `the gcode stops at Z=${Math.max(...zs)}`);
+
+      const result = await fetch(`${consoleUrlOf()}/api/jobs/${id}/result`);
+      assert.equal(result.status, 200);
+      assert.match(result.headers.get("content-type"), /text\/plain/);
+      assert.ok((await result.text()).length > 0, "an inline answer for a written file was empty");
+    });
+
+    it("fuses the primitives a CSG script describes", async (t) => {
+      if (!(await requireTextCsg(t))) return;
+      // A 60x40x3 plate plus a cylinder r=8 h=12 stood on top of it: the fuse has to reach 15 mm
+      // and carry both volumes (7200 + pi*64*12). A script that only ran the first command, or a
+      // boolean that silently dropped an operand, lands on a different number.
+      const csg = "set t 3\nbox base 60 40 $t\npcylinder boss 8 12\nttranslate boss 30 20 $t\nbfuse result base boss\n";
+      const { id, outputPath } = await submitCsgJob("bracket", csg);
+      const job = await waitForTerminalJob(consoleUrlOf(), id);
+      assert.equal(job.state, "success", job.error_message);
+      assert.equal(job.total_layers, 8, `a 15 mm bracket sliced into ${job.total_layers} layers`);
+
+      const header = await gcodeHeader(outputPath);
+      assert.ok(Math.abs(header.volume - (7200 + Math.PI * 64 * 12)) < 0.05, `fused volume is ${header.volume}`);
+      assert.deepEqual(header.size, [60, 40, 15]);
+    });
+
+    it("does not let one job read the shapes another job left behind", async (t) => {
+      if (!(await requireTextCsg(t))) return;
+      // DRAW keeps every named shape of a script in one process wide bank. If a finished call
+      // released them, a later script naming one of them has nothing to resolve and must fail;
+      // a regression here turns this into a green run over someone else's geometry.
+      const first = await submitCsgJob("leak-source", "box csgLeakProbe 4 4 4\nbox result 4 4 4");
+      assert.equal((await waitForTerminalJob(consoleUrlOf(), first.id)).state, "success");
+
+      const second = await submitCsgJob("leak-reader", "bcut result csgLeakProbe csgLeakProbe");
+      await assertRejectedJob(second.id, second.outputPath);
+    });
+
+    it("fails a job whose CSG script does not run", async (t) => {
+      if (!(await requireTextCsg(t))) return;
+      const { id, outputPath } = await submitCsgJob("broken", "thisCommandDoesNotExist 1 1 1");
+      const job = await assertRejectedJob(id, outputPath);
+      // A typo is not a missing feature: the message must not be the one a build without the
+      // DRAW bridge gives, or every CSG failure would look like a configuration problem.
+      assert.doesNotMatch(job.error_message, /DRAW Test Harness/, job.error_message);
+    });
+  });
+
+  /*
+   * Lua confinement: what a script that arrived over HTTP can see, and what a script the deployment
+   * installed can still see. The server in front of these cases runs the shipped default policy, so the
+   * whole suite is the REST threat model as a caller experiences it - and it is the reason the pipeline
+   * matrix above passes its scripts as text: those samples are caller data here, not host assets.
+   *
+   * Each case runs the same probe script through a different route (inline text, a path inside a preset
+   * directory, both together, a file sitting in the upload pool) and compares the reported types. The
+   * probe writes its answer into its own output file, which also proves a confined run can still write
+   * where its job was told to work.
+   */
+  describe("confines caller supplied Lua", () => {
+    /** @brief A custom pipeline script that reports the type of each library the policy could remove. */
+    function probeScript() {
+      return [
+        "function run_pipeline()",
+        "  local names = {'os', 'io', 'debug', 'package', 'require', 'HsBa', 'SQLiteAdapter'}",
+        "  local parts = {}",
+        "  for i = 1, #names do",
+        "    parts[i] = names[i] .. '=' .. type(_G[names[i]])",
+        "  end",
+        "  local report = table.concat(parts, ' ')",
+        "  HsBa.writeFile(output_path, report)",
+        "  HsBa.setOutputPath(output_path)",
+        "  return report",
+        "end",
+        "",
+      ].join("\n");
+    }
+
+    /** @brief Submit one custom job and wait for it, returning the job alongside its output path. */
+    async function submitProbe(name, config) {
+      const outputPath = toPosix(path.join(tempDir, "lua", `${name}.txt`));
+      await mkdir(path.dirname(outputPath), { recursive: true });
+      const submit = await fetch(`${consoleUrlOf()}/api/jobs/custom`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ output_path: outputPath, entry_func: "run_pipeline", ...config }),
+      });
+      const body = await submit.text();
+      assert.equal(submit.status, 202, body);
+      const job = await waitForTerminalJob(consoleUrlOf(), JSON.parse(body).id);
+      return { job, outputPath };
+    }
+
+    /** @brief Read back the `name=type` list the probe wrote for itself. */
+    async function reportOf(outputPath) {
+      const text = (await readFile(outputPath, "utf8")).trim();
+      const seen = {};
+      for (const pair of text.split(" ")) {
+        const [name, type] = pair.split("=");
+        seen[name] = type;
+      }
+      assert.ok(Object.keys(seen).length > 0, `the probe left nothing in ${outputPath}: '${text}'`);
+      return seen;
+    }
+
+    /** @brief The libraries a confined run must not have, and the surface it must keep. */
+    async function assertConfined(outputPath) {
+      const seen = await reportOf(outputPath);
+      for (const name of ["os", "io", "debug", "package", "require"]) {
+        assert.equal(seen[name], "nil", `a caller supplied script can still reach ${name}`);
+      }
+      // Confinement is not disabled: the pipeline surface stays, or every real job would fail too.
+      assert.equal(seen.HsBa, "table");
+      return seen;
+    }
+
+    it("takes the host libraries away from inline script text", async () => {
+      const { job, outputPath } = await submitProbe("inline", { pipeline_lua_source: probeScript() });
+      assert.equal(job.state, "success", job.error_message);
+      const seen = await assertConfined(outputPath);
+      // "standard" is the shipped default, which leaves the database surface registered; strict takes it
+      // away as well, and the health probe above is what told a client which one this server chose.
+      assert.equal(seen.SQLiteAdapter, "table");
+    });
+
+    it("leaves a script under a preset directory untouched", async () => {
+      const presetScript = toPosix(path.join(presetsDir, "host_pipeline.lua"));
+      await writeFile(presetScript, probeScript(), "utf8");
+      const { job, outputPath } = await submitProbe("preset", { pipeline_lua_script: presetScript });
+      assert.equal(job.state, "success", job.error_message);
+      const seen = await reportOf(outputPath);
+      for (const name of ["os", "io", "debug", "package"]) {
+        assert.equal(seen[name], "table", `the preset exemption did not reach ${name}`);
+      }
+      assert.equal(seen.require, "function");
+    });
+
+    it("degrades a preset script that arrives with request text", async () => {
+      // One interpreter, two authors: the weaker classification governs the whole state, so pairing a
+      // host path with the caller's own text cannot buy back the libraries the path had earned.
+      const presetScript = toPosix(path.join(presetsDir, "host_prelude.lua"));
+      await writeFile(presetScript, probeScript(), "utf8");
+      const { job, outputPath } = await submitProbe("mixed", {
+        pipeline_lua_script: presetScript,
+        pipeline_lua_source: "machine = { layer_height = 0.2 }\n",
+      });
+      assert.equal(job.state, "success", job.error_message);
+      await assertConfined(outputPath);
+    });
+
+    it("never exempts the upload pool", async () => {
+      // The ini of this run lists the pool among the preset directories on purpose. A caller that can
+      // upload a model can also put a script there and name its path, so the denial has to outrank the
+      // exemption - otherwise the whole preset mechanism would be one POST away from a full interpreter.
+      const uploaded = path.join(uploadsDir, "caller_pipeline.lua");
+      await mkdir(path.dirname(uploaded), { recursive: true });
+      await writeFile(uploaded, probeScript(), "utf8");
+      const { job, outputPath } = await submitProbe("uploaded", { pipeline_lua_script: toPosix(uploaded) });
+      assert.equal(job.state, "success", job.error_message);
+      await assertConfined(outputPath);
+    });
+
+    it("refuses a confined run that writes outside its own directories", async () => {
+      const escape = toPosix(path.join(tempDir, "outside-the-job.txt"));
+      const source =
+        `function run_pipeline()\n  HsBa.writeFile('${escape}', 'x')\n  return 'done'\nend\n`;
+      const { job } = await submitProbe("escape", { pipeline_lua_source: source });
+      assert.equal(job.state, "failed", JSON.stringify(job));
+      // The reason has to name the policy, or a caller debugs a missing file instead of a refused path.
+      assert.match(job.error_message, /writeFile blocked by the Lua policy/, job.error_message);
+      assert.equal(job.output_path, "", `${job.error_message} still published an output path`);
+      assert.ok(!existsSync(escape), `${escape} was written although the run reported a refusal`);
     });
   });
 });

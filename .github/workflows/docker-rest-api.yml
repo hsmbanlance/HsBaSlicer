@@ -69,6 +69,12 @@ jobs:
               exit 1
             fi
           done
+          # 对外服务镜像不得把文本 CSG（进程内 Tcl 解释器）要回来：根 CMakeLists 把
+          # HSBA_ENABLE_TEXT_CSG 的 AUTO 在 REST 构建里解为 OFF，显式传 ON 就绕过了这道保护
+          if grep -q -- "-DHSBA_ENABLE_TEXT_CSG=ON" docker/Dockerfile; then
+            echo "::error::docker/Dockerfile forces HSBA_ENABLE_TEXT_CSG=ON; a client-posted CSG script runs as Tcl inside the server"
+            exit 1
+          fi
           # runtime 阶段的 sed 覆盖依赖 restapi.ini 的默认 host 行仍然存在
           grep -q "^host = 127.0.0.1" restapi/restapi.ini
 

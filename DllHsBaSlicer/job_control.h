@@ -1,8 +1,8 @@
 /** @file job_control.h
  * @brief Opaque job handle that runs a pipeline on a library thread and can be cancelled.
  *
- * The nine HsBaRun*Pipeline entry points are synchronous: they return only when the
- * slice finished, and the nine HsBaRun*PipelineAsync entry points have always blocked
+ * The eleven HsBaRun*Pipeline entry points are synchronous: they return only when the
+ * slice finished, and the eleven HsBaRun*PipelineAsync entry points have always blocked
  * their caller as well, because the coroutine executor they used joined before
  * returning. HsBaSubmitJob is the real non-blocking interface: it copies the config
  * (including every string, so the caller's buffers may be freed right after the

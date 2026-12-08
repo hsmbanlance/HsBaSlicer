@@ -12,6 +12,8 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -159,6 +161,65 @@ std::string ThumbnailBase64(const std::string& gcode, const std::string& name)
     }
     return joined;
 }
+
+/**
+ * @brief One closed cube as twelve ASCII STL facets, corners shared between faces.
+ *
+ * The post-processing cases need a mesh a run can actually succeed on, and a cube is the
+ * cheapest closed one that can be written from a string.
+ */
+std::string MakeBoxStl()
+{
+    static const float verts[8][3] = {
+        {0.0F, 0.0F, 0.0F}, {6.0F, 0.0F, 0.0F}, {6.0F, 6.0F, 0.0F}, {0.0F, 6.0F, 0.0F},
+        {0.0F, 0.0F, 6.0F}, {6.0F, 0.0F, 6.0F}, {6.0F, 6.0F, 6.0F}, {0.0F, 6.0F, 6.0F},
+    };
+    static const int tris[12][3] = {
+        {0, 3, 2}, {0, 2, 1}, {4, 5, 6}, {4, 6, 7}, {0, 1, 5}, {0, 5, 4},
+        {2, 3, 7}, {2, 7, 6}, {0, 4, 7}, {0, 7, 3}, {1, 2, 6}, {1, 6, 5},
+    };
+    std::string text = "solid box\n";
+    for (const auto& tri : tris)
+    {
+        text += "  facet normal 0.0 0.0 1.0\n    outer loop\n";
+        for (const int index : tri)
+        {
+            text += "      vertex " + std::to_string(verts[index][0]) + " " + std::to_string(verts[index][1])
+                  + " " + std::to_string(verts[index][2]) + "\n";
+        }
+        text += "    endloop\n  endfacet\n";
+    }
+    text += "endsolid box\n";
+    return text;
+}
+
+/** @brief A temp file slot under the system temp directory, removed when the case ends. */
+class TempPath
+{
+public:
+    TempPath(const char* tag, const char* extension, const std::string* content = nullptr)
+        : path_(std::filesystem::temp_directory_path() / (std::string("hsba_job_") + tag + extension))
+    {
+        if (content)
+        {
+            std::ofstream output(path_, std::ios::binary);
+            output << *content;
+        }
+    }
+    ~TempPath()
+    {
+        std::error_code ignored;
+        std::filesystem::remove(path_, ignored);
+    }
+    TempPath(const TempPath&) = delete;
+    TempPath& operator=(const TempPath&) = delete;
+
+    std::string string() const { return path_.string(); }
+    bool exists() const { return std::filesystem::exists(path_); }
+
+private:
+    std::filesystem::path path_;
+};
 }  // namespace
 
 BOOST_AUTO_TEST_SUITE(gui_job_control)
@@ -219,6 +280,71 @@ BOOST_AUTO_TEST_CASE(submit_blocks_no_longer_than_a_config_copy)
     HsBaReleaseJob(job);
 }
 
+// The post-processing kinds reach the job API through three separate tables in job_control.cpp:
+// the run dispatch, the deep-copy field list and the result builder. Leaving any of them out is a
+// runtime fault rather than a compile error, so a run that has to succeed is what proves the
+// wiring. The config and the strings it points at are dropped before the job is waited on.
+BOOST_AUTO_TEST_CASE(post_processing_kinds_run_as_jobs)
+{
+    const std::string box = MakeBoxStl();
+
+    TempPath target("postproc-target", ".stl", &box);
+    TempPath machine_out("postproc-machine", ".nc");
+    HsBaJobHandle machine_job = nullptr;
+    {
+        const std::string model_path = target.string();
+        const std::string output_path = machine_out.string();
+        HsBaMachinePipelineConfig_t cfg = HsBaMachineConfigDefault();
+        cfg.model_path = model_path.c_str();
+        cfg.output_path = output_path.c_str();
+        cfg.layer_height = 1.0F;
+        cfg.capture_geometry = 1;
+        machine_job = HsBaSubmitJob(HSBA_PIPELINE_MACHINE, &cfg, nullptr, nullptr, nullptr, nullptr);
+    }
+    BOOST_REQUIRE(machine_job != nullptr);
+    BOOST_CHECK_EQUAL(HsBaWaitJob(machine_job, kJobTimeoutMs), 1);
+    HsBaJobResultView_t machine_view{};
+    BOOST_REQUIRE_EQUAL(HsBaJobCopyResult(machine_job, &machine_view), 1);
+    BOOST_CHECK_EQUAL(machine_view.success, 1);
+    BOOST_CHECK_MESSAGE(machine_view.error_message == nullptr,
+                        "machine job reported: " << (machine_view.error_message ? machine_view.error_message : ""));
+    BOOST_CHECK_GT(machine_view.total_layers, 0);
+    BOOST_REQUIRE(machine_view.output_path != nullptr);
+    BOOST_CHECK_EQUAL(std::string(machine_view.output_path), machine_out.string());
+    BOOST_CHECK(machine_out.exists());
+    BOOST_CHECK_GT(machine_view.geometry_id, 0);
+    HsBaFreeJobResultView(&machine_view);
+    HsBaReleaseJob(machine_job);
+
+    TempPath part("postproc-part", ".stl", &box);
+    TempPath coating_out("postproc-coating", ".txt");
+    HsBaJobHandle coating_job = nullptr;
+    {
+        const std::string model_path = part.string();
+        const std::string output_path = coating_out.string();
+        HsBaCoatingPipelineConfig_t cfg = HsBaCoatingConfigDefault();
+        cfg.model_path = model_path.c_str();
+        cfg.output_path = output_path.c_str();
+        cfg.spray_pitch = 1.0F;
+        cfg.samples_per_turn = 16;
+        cfg.export_mask_images = 0;  // the masks would land outside the tracked output path
+        coating_job = HsBaSubmitJob(HSBA_PIPELINE_COATING, &cfg, nullptr, nullptr, nullptr, nullptr);
+    }
+    BOOST_REQUIRE(coating_job != nullptr);
+    BOOST_CHECK_EQUAL(HsBaWaitJob(coating_job, kJobTimeoutMs), 1);
+    HsBaJobResultView_t coating_view{};
+    BOOST_REQUIRE_EQUAL(HsBaJobCopyResult(coating_job, &coating_view), 1);
+    BOOST_CHECK_EQUAL(coating_view.success, 1);
+    BOOST_CHECK_MESSAGE(coating_view.error_message == nullptr,
+                        "coating job reported: " << (coating_view.error_message ? coating_view.error_message : ""));
+    BOOST_CHECK_GT(coating_view.total_layers, 0);
+    BOOST_REQUIRE(coating_view.output_path != nullptr);
+    BOOST_CHECK_EQUAL(std::string(coating_view.output_path), coating_out.string());
+    BOOST_CHECK(coating_out.exists());
+    HsBaFreeJobResultView(&coating_view);
+    HsBaReleaseJob(coating_job);
+}
+
 BOOST_AUTO_TEST_CASE(cancel_requested_while_running_ends_as_cancelled)
 {
     ProgressGate gate;
@@ -262,6 +388,17 @@ BOOST_AUTO_TEST_CASE(completion_callback_runs_on_the_job_thread)
     HsBaJobHandle job = HsBaSubmitJob(HSBA_PIPELINE_FDM, &cfg, nullptr, nullptr, OnJobDone, &record);
     BOOST_REQUIRE(job != nullptr);
     BOOST_CHECK_EQUAL(HsBaWaitJob(job, kJobTimeoutMs), 1);
+
+    // The completion callback is deliberately fired *after* the final state is published (RunJob
+    // stores the state and notifies the waiters before it calls on_done), so HsBaWaitJob returning
+    // does not itself mean the callback has run. Wait for it to land before asserting; the bound
+    // keeps a genuinely missing callback a failure rather than a hang. OnJobDone sets called last,
+    // so observing it true guarantees the state and thread values below are already published.
+    const auto callback_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!record.called.load() && std::chrono::steady_clock::now() < callback_deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
 
     // The completion callback fires after the final state was published, and never on the
     // thread that submitted, which is what a GUI relies on to marshal into its own loop.

@@ -544,4 +544,125 @@ void WaamResultToMsg(const HsBaWaamPipelineResult_t& result, HsbaProto::waam_pip
     msg->set_waam_pipe_result_elapsed_seconds(result.elapsed_seconds);
 }
 
+void MachineConfigToMsg(const HsBaMachinePipelineConfig_t& config, HsbaProto::machine_pipe_config* msg)
+{
+    if (config.model_name)
+    {
+        msg->set_machine_pipe_config_model_name(config.model_name);
+    }
+    if (config.model_path)
+    {
+        msg->set_machine_pipe_config_model_path(config.model_path);
+    }
+    if (config.scan_name)
+    {
+        msg->set_machine_pipe_config_scan_name(config.scan_name);
+    }
+    if (config.scan_path)
+    {
+        msg->set_machine_pipe_config_scan_path(config.scan_path);
+    }
+
+    msg->set_machine_pipe_config_stock_allowance(config.stock_allowance);
+    msg->set_machine_pipe_config_layer_height(config.layer_height);
+    msg->set_machine_pipe_config_cutter_diameter(config.cutter_diameter);
+    msg->set_machine_pipe_config_stepover(config.stepover);
+
+    msg->set_machine_pipe_config_strategy(static_cast<HsbaProto::machine_strategy>(config.strategy));
+    msg->set_machine_pipe_config_axis(static_cast<HsbaProto::machine_axis>(config.axis));
+
+    msg->set_machine_pipe_config_voxel_size(config.voxel_size);
+    msg->set_machine_pipe_config_outlier_k(config.outlier_k);
+
+    if (config.output_path)
+    {
+        msg->set_machine_pipe_config_output_path(config.output_path);
+    }
+    if (config.post_process_lua_script)
+    {
+        msg->set_machine_pipe_config_post_process_lua_script(config.post_process_lua_script);
+    }
+}
+
+void MachineResultToMsg(const HsBaMachinePipelineResult_t& result, HsbaProto::machine_pipe_result* msg)
+{
+    msg->set_machine_pipe_result_success(result.success != 0);
+    msg->set_machine_pipe_result_total_layers(result.total_layers);
+    if (result.output_path)
+    {
+        msg->set_machine_pipe_result_output_path(result.output_path);
+    }
+    if (result.error_message)
+    {
+        msg->set_machine_pipe_result_error_message(result.error_message);
+    }
+    msg->set_machine_pipe_result_elapsed_seconds(result.elapsed_seconds);
+    msg->set_machine_pipe_result_scan_point_count(result.scan_point_count);
+    msg->set_machine_pipe_result_removed_volume(result.removed_volume);
+}
+
+void CoatingConfigToMsg(const HsBaCoatingPipelineConfig_t& config, HsbaProto::coating_pipe_config* msg)
+{
+    if (config.model_name)
+    {
+        msg->set_coating_pipe_config_model_name(config.model_name);
+    }
+    if (config.model_path)
+    {
+        msg->set_coating_pipe_config_model_path(config.model_path);
+    }
+
+    msg->set_coating_pipe_config_mode(static_cast<HsbaProto::coating_mode>(config.mode));
+    msg->set_coating_pipe_config_coat_thickness(config.coat_thickness);
+    if (config.zones_json)
+    {
+        msg->set_coating_pipe_config_zones_json(config.zones_json);
+    }
+    if (config.color_source_path)
+    {
+        msg->set_coating_pipe_config_color_source_path(config.color_source_path);
+    }
+
+    msg->set_coating_pipe_config_spray_pitch(config.spray_pitch);
+    msg->set_coating_pipe_config_spray_standoff(config.spray_standoff);
+    msg->set_coating_pipe_config_spray_axis(static_cast<HsbaProto::coating_axis>(config.spray_axis));
+    msg->set_coating_pipe_config_samples_per_turn(config.samples_per_turn);
+    if (config.robot_brand)
+    {
+        msg->set_coating_pipe_config_robot_brand(config.robot_brand);
+    }
+
+    if (config.output_path)
+    {
+        msg->set_coating_pipe_config_output_path(config.output_path);
+    }
+    msg->set_coating_pipe_config_export_mask_images(config.export_mask_images != 0);
+    if (config.export_lua_script)
+    {
+        msg->set_coating_pipe_config_export_lua_script(config.export_lua_script);
+    }
+}
+
+void CoatingResultToMsg(const HsBaCoatingPipelineResult_t& result, HsbaProto::coating_pipe_result* msg)
+{
+    msg->set_coating_pipe_result_success(result.success != 0);
+    msg->set_coating_pipe_result_total_layers(result.total_layers);
+    if (result.output_path)
+    {
+        msg->set_coating_pipe_result_output_path(result.output_path);
+    }
+    if (result.error_message)
+    {
+        msg->set_coating_pipe_result_error_message(result.error_message);
+    }
+    msg->set_coating_pipe_result_elapsed_seconds(result.elapsed_seconds);
+    msg->set_coating_pipe_result_zone_count(result.zone_count);
+    msg->set_coating_pipe_result_coat_volume(result.coat_volume);
+    if (result.mask_dir)
+    {
+        msg->set_coating_pipe_result_mask_dir(result.mask_dir);
+    }
+    msg->set_coating_pipe_result_color_channel_count(result.color_channel_count);
+}
+
 }  // namespace HsBa::Slicer

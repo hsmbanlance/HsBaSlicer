@@ -1,0 +1,1 @@
+C++20 / C11 (MSVC `/utf-8`), CMake ≥ 3.28, vcpkg manifest (`vcpkg.json` + `vcpkg-configuration.json`), protobuf, RapidJSON, Eigen3, OpenSSL, libigl (+ optional CGAL/OpenCascade under `HSBA_COPL`), OpenVDB, sqlpp11+SQLite3(+MySQL/PostgreSQL on desktop), Lua, tinyxml2, yaml-cpp, magic_enum, Clipper2, miniz/bit7z, cgltf; optional cpp-httplib for the REST server.

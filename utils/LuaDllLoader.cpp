@@ -6,6 +6,8 @@
 
 #include "LuaDllLoader.hpp"
 
+#include "LuaSandbox.hpp"
+
 namespace HsBa::Slicer
 {
 namespace
@@ -50,6 +52,13 @@ int lua_dll_reload(lua_State* L)
 
 void RegisterLuaDllLoader(lua_State* L, std::vector<std::unique_ptr<DllGetFunctionAbstract>>&& get_function_registers)
 {
+    // Runtime counterpart of HSBA_NO_DLL_LOADER: under a policy that blocks the loader, the global table is
+    // never created, so a confined script has nothing to call rather than a binding that refuses later. The
+    // state has to have gone through OpenStdLibs for this to see anything; an unstamped state reads as 0.
+    if ((GetLuaStateFlags(L) & HSBA_LUA_R_DLL) != 0)
+    {
+        return;
+    }
     // Create a metatable for DllLoader
     luaL_newmetatable(L, static_cast<const char*>(DllLoaderTypeName));
     // Set __index to itself

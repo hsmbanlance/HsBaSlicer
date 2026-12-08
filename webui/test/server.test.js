@@ -26,12 +26,36 @@ import {
 
 // ---------------------------- fixtures ----------------------------
 
-function listen(server) {
+/**
+ * Ports an ephemeral bind can land on that global fetch refuses to connect to.
+ *
+ * WHATWG fetch screens the destination against the URL "blocked port" list before it opens a socket, so
+ * a console bound to 5060 or 6666 serves requests perfectly while every fetch aimed at it fails with an
+ * opaque "bad port" network error, raised inside whichever case happens to run next. That is reachable:
+ * Windows ships some installs with a TCP dynamic range starting at 1024 and about 14k ports, and the
+ * blocked numbers live inside it. Measured on this runtime rather than copied from the spec, which also
+ * names 4046, 5432 and 5447 while fetch connects to those. Anything below 1024 is refused for the same
+ * reason (the rest of the list lives there) and never bound without elevation, so it is screened too.
+ */
+const BLOCKED_PORTS = new Set([1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061, 6665, 6666, 6667, 6668, 6669, 6697, 10080]);
+
+/** @brief Whether fetch will agree to talk to a freshly bound port at all. */
+function isFetchablePort(port) {
+  return Number.isInteger(port) && port >= 1024 && !BLOCKED_PORTS.has(port);
+}
+
+/** @brief The port a listening server holds, or 0 once it has none. */
+function boundPort(server) {
+  return server.address()?.port ?? 0;
+}
+
+/** @brief Bind once to an OS-chosen loopback port. */
+function bindOnce(server) {
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
       server.removeListener("error", reject);
-      resolve(server);
+      resolve();
     });
   });
 }
@@ -44,8 +68,39 @@ async function closeServer(server) {
   await new Promise((resolve) => server.close(() => resolve()));
 }
 
+/**
+ * @brief Listen on an ephemeral port fetch can reach, releasing the socket and binding again if not.
+ *
+ * A server object can be re-listened after close, so one object per case keeps the retry invisible.
+ */
+async function listen(server) {
+  for (let attempt = 0; attempt < 8; ++attempt) {
+    await bindOnce(server);
+    if (isFetchablePort(boundPort(server))) {
+      return server;
+    }
+    await closeServer(server);
+  }
+  throw new Error("no ephemeral port outside the fetch blocked range");
+}
+
+/** @brief startConsole with the same port screen as listen(), so a case never inherits the flake. */
+async function startConsoleServer(options) {
+  for (let attempt = 0; attempt < 8; ++attempt) {
+    const server = await startConsole(options);
+    if (isFetchablePort(boundPort(server))) {
+      return server;
+    }
+    await closeServer(server);
+  }
+  throw new Error("no ephemeral port outside the fetch blocked range");
+}
+
+/** @brief The http origin a bound server answers on, refused early when the port is unusable. */
 function originOf(server) {
-  return `http://127.0.0.1:${server.address().port}`;
+  const port = boundPort(server);
+  assert.ok(isFetchablePort(port), `server is not bound to a fetchable port: ${JSON.stringify(server.address())}`);
+  return `http://127.0.0.1:${port}`;
 }
 
 function sendJson(res, status, payload) {
@@ -164,10 +219,15 @@ function respond(req, res, body, state) {
       sendJson(res, 200, { status: "ok", uptime_seconds: 12 });
       return;
     case "/api/pipelines":
-      sendJson(res, 200, { kinds: [{ name: "fdm" }, { name: "sla" }] });
+      sendJson(res, 200, { kinds: [{ name: "fdm" }, { name: "sla" }, { name: "coating" }] });
       return;
     case "/api/config/default/fdm":
       sendJson(res, 200, { layer_height: 0.2, output_path: "" });
+      return;
+    case "/api/config/default/coating":
+      // The coating wide table, abbreviated: what matters here is that it has a colour field for the
+      // proxy to inject an uploaded path into.
+      sendJson(res, 200, { model_path: "", color_source_path: "", zones_json: "[]", spray_pitch: 1 });
       return;
     case "/api/version":
       sendJson(res, 200, { librariesName: "HsBaSlicer", version: "9.9.9", buildType: "Release" });
@@ -217,6 +277,7 @@ function respond(req, res, body, state) {
       res.end(state.inlineResult);
       return;
     case "/api/jobs/fdm":
+    case "/api/jobs/coating":
       // What routes.cpp answers for an accepted submission; the body of the call is what the page
       // tests read back out of `upstream.calls`.
       sendJson(res, 202, { id: "job-9", state: "queued", detail: "accepted" });
@@ -290,7 +351,7 @@ function respond(req, res, body, state) {
 /** @brief Run a case against a live console paired with a recording fake REST server. */
 async function withConsole(options, run) {
   const upstream = await listen(createFakeRestApi());
-  const consoleServer = await startConsole({
+  const consoleServer = await startConsoleServer({
     restUrl: originOf(upstream),
     host: "127.0.0.1",
     port: 0,
@@ -498,7 +559,7 @@ describe("api proxy", () => {
 
   it("keeps a path prefix configured in --rest-url", async () => {
     const upstream = await listen(createFakeRestApi());
-    const consoleServer = await startConsole({
+    const consoleServer = await startConsoleServer({
       restUrl: `${originOf(upstream)}/hsba/`,
       host: "127.0.0.1",
       port: 0,
@@ -550,7 +611,7 @@ describe("status and header passthrough", () => {
     const deadOrigin = originOf(deadUpstream);
     await closeServer(deadUpstream);
 
-    const consoleServer = await startConsole({ restUrl: deadOrigin, host: "127.0.0.1", port: 0 });
+    const consoleServer = await startConsoleServer({ restUrl: deadOrigin, host: "127.0.0.1", port: 0 });
     try {
       const response = await fetch(`${originOf(consoleServer)}/api/health`);
       assert.equal(response.status, 502);
@@ -703,6 +764,8 @@ describe("result download names", () => {
         tdp: "zip",
         waam: "txt",
         custom: "txt",
+        machine: "nc",
+        coating: "txt",
       };
       for (const [kind, extension] of Object.entries(suffixes)) {
         assert.equal(http_.resultFilename("", "job-7", kind), `job-7.${extension}`, kind);
@@ -1482,6 +1545,26 @@ describe("page contract", () => {
       // Four more views added no column and no table: the shape of the console has not drifted.
       assert.equal(headerCount(html, "jobs-body"), columnConstant(script, "JOB_COLUMNS"));
       assert.equal(columnConstant(script, "JOB_COLUMNS"), 8);
+    });
+  });
+
+  it("offers the colour file only to the pipeline that reads one", async () => {
+    await withConsole({}, async ({ base }) => {
+      const { html, script } = await pageBundle(base);
+
+      // The second upload exists beside the model file, and it is labelled as coating-only because no
+      // other config struct has a color_source_path the server could inject into.
+      assert.match(html, /<label class="file-label" for="color">Colour file \(coating\)<\/label>/);
+      assert.match(html, /<input id="color" type="file">/);
+      assert.match(script, /byId\("color"\)\.disabled = byId\("kind"\)\.value !== "coating"/);
+      // Greyed out for the kinds picked before the operator ever touches the selector: the listing
+      // fills the select without firing a change event, so the gate has to run there too.
+      assert.match(script, /async function loadKinds\(\)[\s\S]{0,900}syncColorOption\(\);/);
+      assert.match(script, /byId\("kind"\)\.addEventListener\("change", \(\) => run\(syncColorOption\)\);/);
+      // The colour part travels with a model part, inside the multipart body only; a JSON submission has
+      // no part to hold it, and the log then names the file the page left behind rather than pretending.
+      assert.match(script, /form\.append\("model", file, file\.name\);\s*if \(colorFile\) \{\s*form\.append\("color", colorFile, colorFile\.name\);/);
+      assert.match(script, /if \(colorFile\) {[\s\S]{0,400}writeLog\(tr\("a colour file needs a model file - the colour file was not sent"\), "info"\);/);
     });
   });
 
@@ -2318,6 +2401,78 @@ describe("page behaviour", () => {
         await harness.settle(() => harness.byId("fdm-thumbnails").disabled === true),
         "a package-writing kind kept the preview option enabled",
       );
+      assert.deepEqual(harness.logErrors(), []);
+    });
+  });
+
+  it("attaches a colour file to the coating submission and to no other", async () => {
+    await withConsole({}, async ({ upstream, base }) => {
+      const harness = await bootPage(base);
+      assert.ok(
+        await harness.settle(() => harness.byId("kind").value === "fdm" && harness.byId("config").value.length > 0),
+        "the pipeline list or its default config never arrived",
+      );
+      // The first pipeline picked from the listing has no colour field to fill, so the box starts out
+      // dead: an upload that the server can only refuse should not be offerable.
+      assert.equal(harness.byId("color").disabled, true, "a non-coating kind accepted a colour file");
+
+      const kind = harness.byId("kind");
+      kind.value = "coating";
+      fire(kind, "change");
+      assert.ok(
+        await harness.settle(() => harness.byId("color").disabled === false),
+        "coating kept the colour input greyed out",
+      );
+
+      const posted = () =>
+        upstream.calls.filter((call) => call.method === "POST" && (call.url || "").startsWith("/api/jobs/"));
+
+      // A colour file with no model cannot travel: a JSON body has no part to hold it. The page still
+      // runs the job the config describes — that half is well-formed — but names the file it left
+      // behind instead of letting the operator believe the colours went along.
+      const configText = '{"zones_json":"[{\\"name\\":\\"lower\\",\\"color\\":\\"red\\"}]"}';
+      harness.byId("config").value = configText;
+      const orphan = new Blob(["v 0 0 0\n"]);
+      orphan.name = "part.obj";
+      harness.byId("color").files = [orphan];
+      harness.byId("submit").click();
+      assert.ok(
+        await harness.settle(() => /a colour file needs a model file/.test(logLines(harness).join(" | "))),
+        "a colour file without a model went unsaid",
+      );
+      assert.ok(await harness.settle(() => posted().length === 1), "the config-only submission never arrived");
+      assert.match((posted()[0].headers || {})["content-type"] || "", /^application\/json/);
+      assert.equal(posted()[0].body, configText);
+      assert.doesNotMatch(posted()[0].body, /v 0 0 0/);
+
+      // With both halves attached the submission is multipart, and the two files keep their names.
+      const model = new Blob([
+        "solid cube\n"
+        + "facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\n"
+        + "endsolid cube\n",
+      ]);
+      model.name = "cube.stl";
+      harness.byId("model").files = [model];
+      harness.byId("submit").click();
+      assert.ok(await harness.settle(() => posted().length === 2), "the coating submission never arrived");
+      const call = posted()[1];
+      // The capture checkbox ships ticked, so the query rides along with the multipart body.
+      assert.equal(call.url, "/api/jobs/coating?geometry=1");
+      assert.match((call.headers || {})["content-type"] || "", /^multipart\/form-data; boundary=/);
+      assert.match(call.body, /name="config"/);
+      assert.match(call.body, /name="model"; filename="cube\.stl"/);
+      assert.match(call.body, /name="color"; filename="part\.obj"/);
+      // The colour payload travels verbatim, and the config the operator typed is not rewritten.
+      assert.match(call.body, /v 0 0 0/);
+      assert.ok(call.body.includes(configText), "the config the operator typed was rewritten");
+      assert.deepEqual(harness.logErrors(), []);
+
+      // A coating run with no colour file is still an ordinary submission: one part, no colour header.
+      harness.byId("color").files = [];
+      harness.byId("submit").click();
+      assert.ok(await harness.settle(() => posted().length === 3), "the model-only submission never arrived");
+      assert.doesNotMatch(posted()[2].body, /name="color"/);
+      assert.match(posted()[2].body, /name="model"; filename="cube\.stl"/);
       assert.deepEqual(harness.logErrors(), []);
     });
   });

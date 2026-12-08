@@ -36,6 +36,10 @@ PipelineConfigTag ToTag(ParamPipelineKind kind)
         return PipelineConfigTag::Custom;
     case ParamPipelineKind::FileTransfer:
         return PipelineConfigTag::FileTransfer;
+    case ParamPipelineKind::Machine:
+        return PipelineConfigTag::Machine;
+    case ParamPipelineKind::Coating:
+        return PipelineConfigTag::Coating;
     }
     return PipelineConfigTag::Unknown;
 }

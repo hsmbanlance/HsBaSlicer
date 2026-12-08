@@ -9,6 +9,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -23,8 +24,12 @@
 
 #include "DllHsBaSlicer/geometry_export.h"
 #include "DllHsBaSlicer/initialize.h"
+#include "DllHsBaSlicer/lua_policy.h"
+#include "DllHsBaSlicer/model_preprocess.h"
 #include "DllHsBaSlicer/param_store_pipeline.h"
 #include "DllHsBaSlicer/version_info.h"
+#include "base/encoding_convert.hpp"
+
 
 #include "auth_gate.hpp"
 #include "config_bridge.hpp"
@@ -49,6 +54,21 @@ struct HealthView
 {
     std::string status;            ///< Always "ok" while the process is serving.
     long long uptime_seconds = 0;  ///< Seconds since the server started listening.
+    /// @brief Whether this binary can evaluate text CSG scripts at all.
+    ///
+    /// A build attribute rather than a runtime state: the DRAW bridge is resolved OFF by
+    /// HSBA_ENABLE_TEXT_CSG=AUTO for any REST build, so posting a custom pipeline that carries a CSG
+    /// script cannot work here. Callers read this to skip that feature instead of filing a failing
+    /// job.
+    bool text_csg = false;
+
+    /// @brief Confinement applied to Lua that a caller supplied: "open", "standard", "strict" or "custom".
+    ///
+    /// Set once at startup from [lua] policy / HSBA_LUA_POLICY; no endpoint can change it. Host preset
+    /// scripts (the directories in [lua] preset_dirs) keep full libraries whatever this says.
+    std::string lua_policy;
+    /// @brief How many preset directories are registered; 0 means every reachable script is confined.
+    int lua_preset_dirs = 0;
 };
 
 /** @brief Serializable pipeline-kind list item. */
@@ -240,7 +260,7 @@ bool ReadFileBytes(const std::string& path, std::string& out)
 // Persist a multipart part verbatim; the parent directory must already exist.
 bool WriteWholeFile(const std::string& path, const std::string& content)
 {
-    std::ofstream out(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
+    std::ofstream out(utf8_to_path(path), std::ios::binary | std::ios::trunc);
     if (!out)
     {
         return false;
@@ -326,7 +346,17 @@ void HandleHealth(const Request& req, Response& res, const Ctx& ctx)
 {
     const DataFormat fmt = TargetFormat(req, ctx.cfg);
     const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - ctx.start);
-    ReplyValue(res, 200, HealthView{"ok", static_cast<long long>(uptime.count())}, fmt, "Health");
+    // No allocation and no interpreter touched, so it is safe to answer this on every poll.
+    HealthView view;
+    view.status = "ok";
+    view.uptime_seconds = static_cast<long long>(uptime.count());
+    view.text_csg = HsBaTextCsgAvailable() == 1;
+    // Both answers come from the image that creates the Lua states (the ABI forwards into LibHsBaSlicer);
+    // this executable holds its own copy of the header-only policy store that no pipeline ever consults.
+    const char* const policy = HsBaGetLuaPolicyName();
+    view.lua_policy = policy ? policy : "open";
+    view.lua_preset_dirs = HsBaGetLuaPresetDirCount();
+    ReplyValue(res, 200, view, fmt, "Health");
 }
 
 void HandleVersion(const Request& req, Response& res, const Ctx& ctx)
@@ -373,7 +403,8 @@ void HandleDefaultConfig(const Request& req, Response& res, const Ctx& ctx, cons
 // One request carries both halves of a slicing job: a "config" part (JSON/XML) and a
 // "model" part (the mesh/brep file). The file is stored under upload_dir/<job-id>/ and
 // its path is injected into the config's reflected model_path field, so the pipeline
-// sees exactly what a locally-launched run would.
+// sees exactly what a locally-launched run would. Coating jobs may add a third "color"
+// part holding the authored colours, injected into color_source_path the same way.
 void SubmitMultipartJob(const Request& req, Response& res, Ctx& ctx, HsBaPipelineKind kind, DataFormat outfmt)
 {
     if (!ctx.uploads.Enabled())
@@ -400,16 +431,25 @@ void SubmitMultipartJob(const Request& req, Response& res, Ctx& ctx, HsBaPipelin
         ReplyError(res, 413, "model file too large", "exceeds [upload] max_file_mb", outfmt);
         return;
     }
+    // The colour file is optional and only meaningful for COATING; the kind check happens once the
+    // config has been deserialized, because that is where the reflected field list says whether the
+    // struct can hold it at all.
+    const std::optional<MultipartPart> color_part = FindPart(req, "color");
+    if (color_part && static_cast<long long>(color_part->content.size()) > max_file_bytes)
+    {
+        ReplyError(res, 413, "colour file too large", "exceeds [upload] max_file_mb", outfmt);
+        return;
+    }
 
     const std::string job_id = ctx.jobs.NextId();
     const std::string safe_name = SanitizeUploadName(model_part->filename);
     const std::string path = RenderUploadPath(ctx.cfg.upload_dir, job_id, safe_name);
 
     std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::u8path(path).parent_path(), ec);
+    std::filesystem::create_directories(utf8_to_path(path).parent_path(), ec);
     if (ec || !WriteWholeFile(path, model_part->content))
     {
-        const std::filesystem::path stored = std::filesystem::u8path(path);
+        const std::filesystem::path stored = utf8_to_path(path);
         std::filesystem::remove(stored, ec);
         std::filesystem::remove(stored.parent_path(), ec);
         // Report only the file name: the directory the server stores uploads into is none of the
@@ -424,7 +464,7 @@ void SubmitMultipartJob(const Request& req, Response& res, Ctx& ctx, HsBaPipelin
     {
         // Nothing was registered, so clean up the file (and the now-empty per-job
         // directory) ourselves; remove() only succeeds on an empty directory.
-        const std::filesystem::path stored = std::filesystem::u8path(path);
+        const std::filesystem::path stored = utf8_to_path(path);
         std::filesystem::remove(stored, ec);
         std::filesystem::remove(stored.parent_path(), ec);
         ReplyError(res, 503, "upload pool full", "raise [upload] max_files or delete old uploads", outfmt);
@@ -435,23 +475,59 @@ void SubmitMultipartJob(const Request& req, Response& res, Ctx& ctx, HsBaPipelin
     void* config = CreateDefaultConfig(kind);
     StringArena arena;
     bool bound = false;
+    bool color_bound = true;
+
+    // The colour file goes into the same per-job directory as its own pool entry: every job-id lookup
+    // in UploadStore walks all matching entries, so one job owning two retained files is a shape the
+    // pool already produces when it re-scans the directory after a restart.
+    std::string color_path;
+    std::string color_id;
+    if (color_part)
+    {
+        const std::string color_name = SanitizeUploadName(color_part->filename);
+        color_path = RenderUploadPath(ctx.cfg.upload_dir, job_id, color_name);
+        const long long color_bytes = static_cast<long long>(color_part->content.size());
+        const bool wrote = WriteWholeFile(color_path, color_part->content);
+        color_id = wrote ? ctx.uploads.Adopt(job_id, color_part->filename, color_name, color_path, color_bytes)
+                         : std::string();
+        if (color_id.empty())
+        {
+            // Dropping the model entry takes the now-empty per-job directory with it, so a half
+            // accepted submission leaves nothing behind.
+            std::filesystem::remove(utf8_to_path(color_path), ec);
+            ctx.uploads.Remove(upload_id);
+            ReplyError(res, wrote ? 503 : 500, "could not store colour file", BaseFileName(color_path), outfmt);
+            return;
+        }
+    }
+
     try
     {
         DeserializeConfig(ConfigTypeInfo(kind), config_part->content, infmt, config, arena);
         bound = BindUploadedModel(ConfigTypeInfo(kind), config, path, model_part->filename, arena);
+        color_bound = !color_part || BindUploadedColorSource(ConfigTypeInfo(kind), config, color_path, arena);
     }
     catch (const std::exception& e)
     {
         DestroyConfig(kind, config);
         ctx.uploads.Remove(upload_id);
+        if (!color_id.empty())
+        {
+            ctx.uploads.Remove(color_id);
+        }
         ReplyError(res, 400, "invalid config body", e.what(), outfmt);
         return;
     }
-    if (!bound)
+    if (!bound || !color_bound)
     {
         DestroyConfig(kind, config);
         ctx.uploads.Remove(upload_id);
-        ReplyError(res, 400, "pipeline kind accepts no model file", std::string(KindName(kind)), outfmt);
+        if (!color_id.empty())
+        {
+            ctx.uploads.Remove(color_id);
+        }
+        ReplyError(res, 400, bound ? "pipeline kind accepts no colour file" : "pipeline kind accepts no model file",
+                   std::string(KindName(kind)), outfmt);
         return;
     }
 
@@ -473,6 +549,10 @@ void SubmitMultipartJob(const Request& req, Response& res, Ctx& ctx, HsBaPipelin
         // Queue full: the job never got enqueued, so release the pin before discarding the upload.
         ctx.uploads.ReleaseByJob(job_id);
         ctx.uploads.Remove(upload_id);
+        if (!color_id.empty())
+        {
+            ctx.uploads.Remove(color_id);  // removes its file, then collapses the freed job directory
+        }
         ReplyError(res, 429, "job queue full", "max_jobs reached", outfmt);
         return;
     }
@@ -1136,7 +1216,7 @@ std::unique_ptr<httplib::Server> MakeHttpServer(const ServerConfig& cfg, std::st
 #ifdef CPPHTTPLIB_OPENSSL_SUPPORT
     for (const std::string& file : {cfg.tls_cert, cfg.tls_key})
     {
-        if (!std::filesystem::exists(std::filesystem::u8path(file)))
+        if (!std::filesystem::exists(utf8_to_path(file)))
         {
             problem = "tls: certificate/key file not found: " + file;
             return nullptr;
@@ -1266,6 +1346,54 @@ int RunServer(const ServerConfig& cfg)
     }
 
     initialize();
+
+    // Install the Lua confinement once, before any job can run, from values no request can reach. The DLL
+    // owns the state (every lua_State is created inside its image), so this goes through the C ABI rather
+    // than the header-only helpers. An unparseable policy is a startup error instead of a silent fall back
+    // to "open": a server that believes it is confined must not start unconfining itself.
+    const std::string lua_policy = EffectiveLuaPolicy(cfg);
+    if (HsBaSetLuaPolicy(lua_policy.c_str(), cfg.lua_preset_dirs.c_str()) != 0)
+    {
+        std::fprintf(stderr,
+                     "HsBaSlicerRestServer: configuration error: unknown [lua] policy '%s' "
+                     "(expected open, standard or strict)\n",
+                     lua_policy.c_str());
+        return 2;
+    }
+    // The upload pool holds bytes a caller wrote. Marking it never-trusted is what stops a client from
+    // uploading a .lua file and then naming its absolute path as a host preset script.
+    if (cfg.upload_enabled && !cfg.upload_dir.empty())
+    {
+        HsBaAddLuaDeniedDir(cfg.upload_dir.c_str());
+    }
+    if (strcmp(HsBaGetLuaPolicyName(), "open") != 0 && HsBaGetLuaPresetDirCount() == 0)
+    {
+        std::fprintf(stderr,
+                     "lua policy: '%s', no preset directories - every script a caller can name is confined; "
+                     "set [lua] preset_dirs to exempt the host's own scripts\n",
+                     lua_policy.c_str());
+    }
+    else
+    {
+        std::fprintf(stderr, "lua policy: %s, %d preset director%s\n", HsBaGetLuaPolicyName(),
+                     HsBaGetLuaPresetDirCount(), HsBaGetLuaPresetDirCount() == 1 ? "y" : "ies");
+    }
+    if (strcmp(HsBaGetLuaPolicyName(), "open") == 0 && !IsLoopbackHost(cfg.host))
+    {
+        std::fprintf(stderr,
+                     "warning: lua policy 'open' on the non-loopback bind '%s' gives any caller a full "
+                     "interpreter (os.execute included); set [lua] policy to standard or strict\n",
+                     cfg.host.c_str());
+    }
+
+    // Both halves of the point: a posted CSG script is refused rather than evaluated, and the
+    // refusal is visible before anyone has to discover it through a failed job.
+    if (HsBaTextCsgAvailable() != 1)
+    {
+        std::fprintf(stderr, "text CSG: compiled out of this build (HSBA_ENABLE_TEXT_CSG=OFF via AUTO"
+                             " because HSBA_BUILD_REST_API=ON); custom pipelines that call"
+                             " HsBa.buildCsgModel will fail\n");
+    }
 
     std::string tls_problem;
     std::unique_ptr<httplib::Server> server = MakeHttpServer(cfg, tls_problem);
