@@ -140,11 +140,11 @@ HsBa.slice("bracket", 1.5)
 ```
 
 - 已注册的几何命令：图元 `box`/`wedge`/`pcylinder`/`pcone`/`psphere`/`ptorus`；变换 `ttranslate`/`trotate`/`tscale`/`tmirror`/`tcopy`/`reset`；仓库工具 `compound`/`explode`/`orientation`/`nbshapes`/`checkshape`/`vprops`（线、面属性另为 `lprops`/`sprops`）；布尔 `bcut`/`bfuse`/`bcommon`/`bsection` 及 `bop*` 系列。
-- 返回值取回 `shapeName` 指定的 DRAW 变量，缺省为 `result`；脚本结束时该变量必须已绑定 shape，否则报 `NotFoundError`。每次调用都是隔离的：本次调用新建的形状对象在返回时解绑（DRAW 把几何挂在 Tcl 变量上，取消变量即释放几何），因此脚本不会读到上一次调用留下的中间形状，反复调用也不会让几何持续驻留。但脚本用 `set` 建立的普通标量变量不在回收范围内，仍可能跨调用可见，所以变量名应当复用而不是逐次递增。
+- 返回值取回 `shapeName` 指定的 DRAW 变量，缺省为 `result`；脚本结束时该变量必须已绑定 shape，否则调用失败。每次求值都在独立 worker 进程中运行，形状和 Tcl 标量变量都不会跨调用保留。
 - 布尔命令的产物是 compound；需要单一实体时在脚本里 `explode`，或只取其一个子体。
 - 需要 OpenCASCADE 带 Draw 模块构建（vcpkg 特性 `opencascade[tcl]`）；缺少时 CMake 配置阶段即失败（`HSBA_REQUIRE_TEXT_CSG`，默认 ON），确实不要该能力时显式设为 OFF，此时调用报 `NotSupportedError`。启用 `HSBA_BUILD_REST_API` 的构建同时将 `HSBA_ENABLE_TEXT_CSG=AUTO` 解为 OFF，这会把桥接从二进制中剔除（即使 OCCT 本身带 Draw 也一样）：服务进程根本没有 Tcl 解释器，该绑定只会报错。确实要保留时显式传 `-DHSBA_ENABLE_TEXT_CSG=ON`。
 - 可直接运行的完整流水线见 `samples/Custom/scripts/my_csg_pipeline.lua`：它把 `machine.csg_script` 当作 CSG 文本的来源（未提供时用脚本自带的支架），因此调用方只需通过 `pipeline_lua_source` 注入几何描述即可，REST 的 `POST /api/jobs/custom` 也是这样提交一个不含模型文件的作业的（端到端用例见 `webui/test/e2e.test.js` 的 “builds models from text CSG”）——这些用例只对保留了文本 CSG 的服务进程跑，否则按跳过上报（它们读的是 `GET /api/health` 里的 `text_csg` 能力位）。
-- **脚本不受沙箱限制**：上面取舍的只是几何命令集，解释器本身是完整的 Tcl。`exec`/`open`/`source`/`file` 等 Tcl 内建命令，以及 `readbrep`/`binsave`/`binrestore` 这些能读写文件的 DRAW 命令全部可用，一段脚本等价于一次本机 shell 调用。只能执行可信来源的脚本；Lua 环境本身也是 `luaL_openlibs` 全开的（`os.execute` 直接可用），两者信任级别相同。这也正是面对网络的构建要把 Tcl 这一半剔掉的原因——请求体不是可信脚本。
+- **脚本不受沙箱限制**：上面取舍的只是几何命令集，解释器本身是完整的 Tcl。`exec`/`open`/`source`/`file` 等 Tcl 内建命令，以及 `readbrep`/`binsave`/`binrestore` 这些能读写文件的 DRAW 命令全部可用；worker 仍以服务进程的用户权限运行，故脚本可执行该用户有权执行的操作。worker 只隔离 Tcl 退出和原生崩溃，不是 OS 沙箱。只能执行可信来源的脚本；Lua 环境本身也是 `luaL_openlibs` 全开的（`os.execute` 直接可用），两者信任级别相同。这也是面对网络的构建默认剔除 Tcl 的原因。
 
 ### A.4 切片
 

@@ -117,7 +117,7 @@ void HsBaFreeModelTriangles(HsBaModelTriangles_t* tris);   // NULL 或已释放�
 
 #### 文本 CSG（OCCT DRAW）
 
-当 OpenCASCADE 携带其 Draw 模块构建时（vcpkg 特性 `text-csg`，它叠加端口的 `opencascade[tcl]`），可用一段*文本* CSG 脚本来定义 B-Rep 模型，而不必依赖文件。脚本不受沙箱限制：解释器是完整的 Tcl，因此只应传入可信来源的脚本。这也是 REST 服务构建把该特性编译掉的原因——`HSBA_BUILD_REST_API=ON` 时 `HSBA_ENABLE_TEXT_CSG` 的默认值 `AUTO` 会解为 `OFF`，因为请求体不是可信来源。两种情况下 `HsBaTextCsgAvailable()` 都能报告当前的构建状态。
+当 OpenCASCADE 携带其 Draw 模块构建时（vcpkg 特性 `text-csg`，它叠加端口的 `opencascade[tcl]`），可用一段*文本* CSG 脚本来定义 B-Rep 模型，而不必依赖文件。每次求值都在独立 worker 进程中运行，可避免 Tcl `exit` 或 worker 原生崩溃终止 DLL 宿主。这只是崩溃隔离，并非 OS 沙箱：脚本仍拥有 worker 的文件系统和进程权限。REST 服务构建仍默认不编入该特性——`HSBA_BUILD_REST_API=ON` 时 `HSBA_ENABLE_TEXT_CSG` 的默认值 `AUTO` 会解为 `OFF`，因为请求体不可信。`HsBaTextCsgAvailable()` 会报告当前的构建状态。
 
 ```c
 int   HsBaTextCsgAvailable(void);                              // 返回 1 表示 HsBaBuildCsgModel 可用

@@ -816,6 +816,12 @@ if(TARGET HsBaSlicerCADModel)
   target_compile_definitions(occt_model_test PRIVATE BOOST_TEST_DYN_LINK)
   enable_testing()
   add_test(NAME occt_model_test COMMAND $<TARGET_FILE:occt_model_test>)
+  if(TARGET HsBaCsgWorker)
+    add_dependencies(occt_model_test HsBaCsgWorker)
+    set_tests_properties(occt_model_test PROPERTIES
+      ENVIRONMENT "HSBA_CSG_WORKER_PATH=$<TARGET_FILE:HsBaCsgWorker>"
+    )
+  endif()
   if(HSBA_RUN_TESTS_AFTER_BUILD)
   add_custom_command(TARGET occt_model_test POST_BUILD
     COMMAND ${CMAKE_CTEST_COMMAND} -V -R occt_model_test
@@ -1790,9 +1796,14 @@ if(TARGET DllHsBaSlicer)
 
     target_include_directories(gui_csg_cabi_test PRIVATE ${CMAKE_SOURCE_DIR})
     target_compile_definitions(gui_csg_cabi_test PRIVATE BOOST_TEST_DYN_LINK)
-
     enable_testing()
     add_test(NAME gui_csg_cabi_test COMMAND $<TARGET_FILE:gui_csg_cabi_test>)
+    if(TARGET HsBaCsgWorker)
+      add_dependencies(gui_csg_cabi_test HsBaCsgWorker)
+      set_tests_properties(gui_csg_cabi_test PROPERTIES
+        ENVIRONMENT "HSBA_CSG_WORKER_PATH=$<TARGET_FILE:HsBaCsgWorker>"
+      )
+    endif()
 
     if(HSBA_RUN_TESTS_AFTER_BUILD)
       add_custom_command(TARGET gui_csg_cabi_test POST_BUILD

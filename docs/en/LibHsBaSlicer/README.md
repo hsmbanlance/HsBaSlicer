@@ -647,8 +647,10 @@ file. `HasTextCsgSupport()` reports whether the running binary can evaluate such
 `BuildCsgModel(name, script, shapeName)` returns a model that is fully interchangeable with one
 loaded from a file (transformable, queryable, sliceable).
 
-The bridge runs a full Tcl interpreter inside the process, so it is not compiled at all into a REST
-server build: `HSBA_ENABLE_TEXT_CSG` defaults to `AUTO`, which resolves to `OFF` whenever
+Each evaluation runs in a short-lived worker process, so Tcl `exit` or a native worker crash cannot
+terminate the DLL host. This is crash isolation, not an OS sandbox: Tcl scripts still have the
+worker's filesystem and process permissions. The bridge is not compiled into a REST server build by
+default: `HSBA_ENABLE_TEXT_CSG` defaults to `AUTO`, which resolves to `OFF` whenever
 `HSBA_BUILD_REST_API=ON`, and the bridge then stays out even when the OpenCascade package does
 provide Draw. `HasTextCsgSupport()` reports false in such a binary and `BuildCsgModel` throws
 `NotSupportedError`.
@@ -675,11 +677,12 @@ if (HasTextCsgSupport()) {
 }
 ```
 
-Failures surface as project exceptions: `InvalidArgumentError` (name collision / malformed
-script), `NotFoundError` (the script left no shape under `shapeName`), `NotSupportedError`
-(no DRAW Test Harness in this build). The interpreter is a full Tcl one and is **not sandboxed**
-(`exec`, `open`, `source`, `file`, `readbrep`, `binsave`, ... all reachable); only trusted scripts
-should be passed.
+Failures surface as project exceptions: `InvalidArgumentError` for malformed scripts or invalid API arguments,
+`AlreadyExistsError` for a duplicate model name, `NotSupportedError` when this build has no DRAW
+Test Harness, `NotFoundError` when the requested shape is missing, and `RuntimeError` when the
+worker exits abnormally or times out.
+The interpreter is a full Tcl one and is **not sandboxed** (`exec`, `open`, `source`, `file`,
+`readbrep`, `binsave`, ... all reachable); only trusted scripts should be passed.
 
 ### Kernel Routing Strategy
 

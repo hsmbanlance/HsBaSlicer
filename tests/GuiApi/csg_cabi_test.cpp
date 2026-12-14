@@ -173,6 +173,23 @@ BOOST_AUTO_TEST_CASE(reason_is_filled_on_failure_and_cleared_on_success)
     HsBaRemoveModel("cabi_noreason");
 }
 
+BOOST_AUTO_TEST_CASE(tcl_exit_and_draw_exit_on_exception_are_confined_to_worker)
+{
+    const BuiltModel directExit("cabi_direct_exit", "exit 0");
+    BOOST_CHECK_MESSAGE(!directExit.built(), "a Tcl exit command must not return a model");
+    BOOST_CHECK_MESSAGE(!directExit.reason().empty(), "a worker exit must report a reason");
+
+    const BuiltModel drawExit("cabi_draw_exit",
+                              "set Draw_ExitOnCatch 1\n"
+                              "box source 1 1 1\n"
+                              "box result 1");
+    BOOST_CHECK_MESSAGE(!drawExit.built(), "an OCCT command failure must not return a model");
+    BOOST_CHECK_MESSAGE(!drawExit.reason().empty(), "a DRAW-triggered worker exit must report a reason");
+
+    const Stats recovered = BuiltModel("cabi_after_worker_exit", "box result 2 3 4").RequireBuilt();
+    BOOST_CHECK_CLOSE(recovered.volume, 24.0F, 1e-3f);
+}
+
 BOOST_AUTO_TEST_CASE(null_arguments_are_refused_with_a_reason)
 {
     char reason[kReasonCap] = {};

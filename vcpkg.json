@@ -119,7 +119,7 @@
       ]
     },
     "text-csg": {
-      "description": "Build OpenCascade's DRAW Test Harness (opencascade[tcl]) and compile the bridge that turns text CSG scripts into B-Rep models. Part of default-features on desktop platforms so a standalone build keeps the feature; leave it out to drop the embedded Tcl interpreter from the product. A build with HSBA_BUILD_REST_API=ON resolves HSBA_ENABLE_TEXT_CSG=AUTO to OFF, so this feature has no effect there unless the option is forced ON; a custom pipeline feeds a client-supplied script straight into the interpreter and one bad script can take the server process down.",
+      "description": "Build OpenCascade's DRAW Test Harness (opencascade[tcl]) and the isolated worker that turns text CSG scripts into B-Rep models. The worker prevents Tcl exit/native crashes from terminating the host, but is not an OS sandbox: scripts retain filesystem and process access as the current user. REST API builds resolve HSBA_ENABLE_TEXT_CSG=AUTO to OFF; keep this feature disabled for untrusted clients.",
       "dependencies": [
         {
           "name": "opencascade",

@@ -244,13 +244,12 @@ if(HSBA_BUILD_REST_API)
   message(STATUS "RESTful API server enabled (HsBaSlicerRestServer).")
 endif()
 
-# Text CSG is a full Tcl interpreter (OCCT DRAW) fed by whatever script a caller hands it. A server
-# that answers requests from the network must not carry one: a single posted script can end the
-# process, and a service has no business being taken down by a request body. A standalone build keeps
-# the feature, because there the script comes from the operator's own machine and a crash costs one
-# desktop session. AUTO answers both cases at once, following the HSBA_COPL pattern; naming ON or OFF
-# decides it regardless of what else is configured. The resolution stays here rather than in cadmodel
-# so a re-configure of an old tree follows the current options instead of a cached yes.
+# Text CSG is a full Tcl interpreter (OCCT DRAW), run by a short-lived worker process so Tcl exit or a
+# native crash cannot take down the DLL host. It is not an OS sandbox: scripts still have the worker's
+# filesystem/process permissions, so a network-facing server must keep the feature off by default.
+# AUTO follows the HSBA_COPL pattern; naming ON or OFF decides it regardless of what else is configured.
+# The resolution stays here rather than in cadmodel so a re-configure of an old tree follows the current
+# options instead of a cached yes.
 #
 # cadmodel/CMakeLists.txt is the reader: when the resolved value is off, USE_OCCT_DRAW stays
 # undefined even if the package provides DRAW, and HSBA_TEXT_CSG_DISABLED is defined instead - that
@@ -259,7 +258,7 @@ endif()
 # "text-csg" vcpkg manifest feature; a deployment build can drop that too
 # (VCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON plus an explicit feature list) so Tcl is not even built.
 set(HSBA_ENABLE_TEXT_CSG "AUTO" CACHE STRING
-    "Compile the OCCT DRAW based text CSG bridge, an in-process Tcl interpreter (AUTO/ON/OFF)")
+    "Compile the OCCT DRAW text CSG bridge and its isolated worker (AUTO/ON/OFF)")
 set_property(CACHE HSBA_ENABLE_TEXT_CSG PROPERTY STRINGS AUTO ON OFF)
 if(HSBA_ENABLE_TEXT_CSG STREQUAL "AUTO")
   if(HSBA_BUILD_REST_API)
@@ -612,6 +611,12 @@ endif()
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
+if(TARGET HsBaCsgWorker)
+  target_compile_definitions(HsBaSlicerCADModel PRIVATE
+    "HSBA_CSG_WORKER_INSTALL_BINDIR=\"${CMAKE_INSTALL_BINDIR}\""
+  )
+endif()
+
 # 安装库目标（RUNTIME → bin, LIBRARY → lib, ARCHIVE → lib）
 # 所有内部静态库必须加入导出集，否则 CMake 会报错
 set(_HSBA_INSTALL_TARGETS
@@ -686,6 +691,12 @@ if(HSBA_BUILD_REST_API)
   )
   install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/restapi/restapi.ini
       DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/HsBaSlicer
+  )
+endif()
+
+if(TARGET HsBaCsgWorker)
+  install(TARGETS HsBaCsgWorker
+      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
   )
 endif()
 

@@ -513,10 +513,11 @@ preset_dirs = C:\HsBa\pipelines;/srv/hsba/pipelines
 ## 文本 CSG 不参与构建
 
 自定义流水线可以用文本而不是模型文件来描述几何：`HsBa.buildCsgModel(name, script)` 把这段文本
-交给 OpenCASCADE 的 DRAW Test Harness，而后者是本进程里的一个完整 Tcl 解释器。它没有任何隔离——
-`exec`、`open`、`source`、`file` 全部可用，一段脚本等价于在服务机上执行一次 shell；而一段踩中 OCCT
-缺陷的脚本结束的是整个进程，不是单个作业。一个对外接请求的服务不该提供这种东西，所以启用 REST 的
-构建把 `HSBA_ENABLE_TEXT_CSG` 的 `AUTO` 解为 `OFF`，该能力根本不编译进二进制：
+交给 OpenCASCADE 的 DRAW Test Harness。每次求值在独立 worker 进程中运行，因此 Tcl `exit` 或原生崩溃
+不会终止服务进程；但这不是 OS 沙箱。完整 Tcl 的 `exec`、`open`、`source`、`file` 等命令仍可用，
+worker 继承服务用户的文件系统和进程权限，一段脚本仍可执行该用户有权执行的操作。资源限制也不由此提供。
+worker 不限制 CPU 或内存用量，仅在单次执行达到 600 秒时终止。因此启用 REST 的构建仍把
+`HSBA_ENABLE_TEXT_CSG` 的 `AUTO` 解为 `OFF`，该能力默认不编译进二进制：
 
 - `GET /api/health` 回答 `"text_csg": false`，调用方可以直接隐藏该入口，而不是提交一个注定失败的作业。
 - `HsBa.buildCsgModel` 报出一个可捕获的 Lua 错误，内里点名 DRAW Test Harness；作业以该原因失败，
@@ -524,10 +525,10 @@ preset_dirs = C:\HsBa\pipelines;/srv/hsba/pipelines
 - `HsBaTextCsgAvailable()` 返回 `0`，`HsBaBuildCsgModel()` 直接带原因拒绝，走 C ABI 的宿主与 HTTP 层
   得到一致的答案。
 
-其余一切不变：模型文件、其他流水线、Lua 脚本的其他部分照常工作。文本 CSG 与 Lua 受限策略是同一个
-威胁模型的两半，各自管一段：本项开关移除了 Tcl 求值面，[Lua 受限策略](#lua-受限策略)接管了 Lua 自己的
-`os`/`io`/`require` 与文件面。两者都要开着，custom 端点才不再等于「把服务机的 shell 交给提交脚本的人」；
-缺一不可——只关 CSG 时 `pipeline_lua_source` 仍然能 `os.execute`，只开策略时 DRAW 仍然是完整 Tcl。
+其余一切不变：模型文件、其他流水线、Lua 脚本的其他部分照常工作。文本 CSG 与 Lua 受限策略分别覆盖
+不同脚本入口；文本 CSG 的 worker 只负责崩溃隔离，不限制文件或进程权限。[Lua 受限策略](#lua-受限策略)
+也不构成 OS 沙箱。只要允许不可信客户端提交脚本，就必须在服务进程/容器权限层面另行隔离；只关 CSG 时
+`pipeline_lua_source` 仍然能 `os.execute`，只开 Lua 策略时 DRAW 仍然是完整 Tcl。
 
 要在部署构建里恢复该能力，配置时加 `-DHSBA_ENABLE_TEXT_CSG=ON`（同时保留提供 `opencascade[tcl]` 的
 `text-csg` vcpkg manifest feature），配置阶段会用告警把接受的风险写出来。

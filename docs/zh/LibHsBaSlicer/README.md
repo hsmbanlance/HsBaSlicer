@@ -617,8 +617,9 @@ OpenCASCADE 带 Draw 模块（vcpkg 特性 `text-csg`，它叠加端口的 `open
 CSG 脚本定义 B-Rep 模型而不依赖文件。`HasTextCsgSupport()` 返回当前二进制是否可以求值这类脚本；
 `BuildCsgModel(name, script, shapeName)` 返回的模型与从文件加载的完全同位，可变换、可查询、可切片。
 
-桥接在进程里跑的是一个完整的 Tcl 解释器，所以 REST 服务构建根本不把它编进去：只要 `HSBA_BUILD_REST_API=ON`，
-`HSBA_ENABLE_TEXT_CSG` 的 `AUTO` 会解为 `OFF`，即使 OpenCASCADE 本身带 Draw 也不变。
+每次求值都在独立 worker 进程中运行，因此 Tcl `exit` 或 worker 原生崩溃不会终止 DLL 宿主。
+这只是崩溃隔离，并非 OS 沙箱：Tcl 脚本仍拥有 worker 的文件系统和进程权限。REST 服务构建默认不编入该桥接：
+只要 `HSBA_BUILD_REST_API=ON`，`HSBA_ENABLE_TEXT_CSG` 的 `AUTO` 会解为 `OFF`，即使 OpenCASCADE 本身带 Draw 也不变。
 在这种二进制里 `HasTextCsgSupport()` 为假，`BuildCsgModel` 抛 `NotSupportedError`。
 
 脚本使用 OCCT DRAW Test Harness 命令，一行一条：
@@ -643,10 +644,10 @@ if (HasTextCsgSupport()) {
 }
 ```
 
-失败以项目异常报出：`InvalidArgumentError`（名字冲突/脚本不合法）、`NotFoundError`（脚本未在
-`shapeName` 下留下形状）、`NotSupportedError`（本构建未带 DRAW Test Harness）。解释器是完整的 Tcl，
-**未受沙箱限制**（`exec`、`open`、`source`、`file`、`readbrep`、`binsave` 等都可达），只能执行可信来源
-的脚本。
+失败以项目异常报出：`InvalidArgumentError`（脚本或 API 入参不合法）、`AlreadyExistsError`（模型名重复）、
+`NotSupportedError`（本构建未带 DRAW Test Harness）、`NotFoundError`（结果形状不存在），以及 worker
+异常退出或超时时的 `RuntimeError`。解释器是完整的 Tcl，**未受沙箱限制**（`exec`、`open`、`source`、`file`、
+`readbrep`、`binsave` 等都可达），只能执行可信来源的脚本。
 
 ### 内核路由策略
 

@@ -17,7 +17,7 @@ namespace HsBa::Slicer
 inline constexpr std::string_view kCsgDefaultShapeName = "result";
 
 /**
- * @brief Evaluate an OCCT DRAW script and return the shape it leaves in the DRAW bank.
+ * @brief Evaluate an OCCT DRAW script in a worker process and return its resulting shape.
  *
  * The script is plain DRAW Test Harness text: one command per line, Tcl `set`/`expr`
  * available. The registered geometry vocabulary is the one a CSG description needs -
@@ -28,38 +28,33 @@ inline constexpr std::string_view kCsgDefaultShapeName = "result";
  * commands wrap their result in a compound, so callers needing a single solid have to
  * explore for a `TopAbs_SOLID` child (or run `explode` in the script).
  *
- * A script runs in a full Tcl interpreter: the DRAW command groups chosen here only limit
- * the geometry vocabulary, not the language. Tcl registers `exec`, `open`, `source`,
- * `file` and friends when the interpreter is created, and `readbrep`/`binsave`/`binrestore`
- * are available as well, so a script is equivalent to a local shell session and must come
- * from a trusted source. The viewer and the STEP/IGES/mesh exchanges behind `restore` and
- * `saveas` are not registered.
+ * A script runs in a short-lived worker process with a full Tcl interpreter: the DRAW command
+ * groups chosen here only limit the geometry vocabulary, not the language. Tcl registers `exec`,
+ * `open`, `source`, `file` and friends when the interpreter is created, and
+ * `readbrep`/`binsave`/`binrestore` are available as well, so a script is equivalent to a local
+ * shell session and must come from a trusted source. The viewer and the STEP/IGES/mesh exchanges
+ * behind `restore` and `saveas` are not registered.
  *
- * The bank is shared by the whole process, and OCCT exposes no API to erase a name, so each
- * call is made hermetic instead: the shape objects the script adds are unbound when it returns,
- * which is also what releases them (DRAW keeps shapes in Tcl variables whose unset trace drops
- * them from the global drawable set). A script therefore cannot read a shape an earlier call
- * left behind, and calling with fresh names does not grow memory without bound. The bridge
- * keeps no state of its own in the interpreter, so no script can reach that cleanup; plain Tcl
- * variables a script creates for itself (via `set`, as opposed to shapes) do stay in the
- * interpreter for the life of the process, which is why CSG descriptions should reuse names.
+ * Each call gets a fresh interpreter, so neither shapes nor Tcl variables persist between calls.
+ * The worker contains Tcl exits and native crashes, but is not an OS sandbox and inherits the
+ * caller's filesystem and process permissions.
  *
  * @param script DRAW commands, lines separated by '\\n'; must not contain a NUL byte.
  * @param shapeName DRAW variable to read back; empty selects kCsgDefaultShapeName.
  * @return The resulting shape.
- * @throws InvalidArgumentError If @p script is empty, holds a NUL byte, or a command reports
- *         an error.
+ * @throws InvalidArgumentError If the script is invalid or either argument holds a NUL byte.
  * @throws NotFoundError If the script leaves no shape under @p shapeName.
+ * @throws RuntimeError If the worker exits abnormally or exceeds its 600-second limit.
  * @throws NotSupportedError If the build has no DRAW Test Harness (opencascade[tcl]), or a
  *         command group of it failed to register.
  */
 TopoDS_Shape ShapeFromCsgScript(std::string_view script, std::string_view shapeName = {});
 
 /**
- * @brief Number of shapes currently held by the process wide DRAW bank.
+ * @brief Number of shapes currently held by the host process DRAW bank.
  *
- * Diagnostic for the isolation ShapeFromCsgScript promises: it stays flat across calls because
- * every call releases the shapes it added. Zero when the build has no DRAW Test Harness.
+ * Text CSG evaluations happen in workers, so they do not populate the host process bank. Zero
+ * when the build has no DRAW Test Harness.
  */
 std::size_t CsgBankExtent();
 

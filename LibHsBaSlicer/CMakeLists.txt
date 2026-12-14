@@ -167,3 +167,11 @@ if(BUILD_SHARED_LIBS)
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../DllHsBaSlicer/dllexport.h>
     )
 endif()
+
+if(BUILD_SHARED_LIBS AND TARGET HsBaCsgWorker)
+    add_dependencies(LibHsBaSlicer HsBaCsgWorker)
+    add_custom_command(TARGET LibHsBaSlicer POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:HsBaCsgWorker> $<TARGET_FILE_DIR:LibHsBaSlicer>
+    )
+endif()

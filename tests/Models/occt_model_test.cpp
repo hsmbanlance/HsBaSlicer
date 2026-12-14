@@ -239,7 +239,7 @@ BOOST_AUTO_TEST_CASE(csg_bad_script_reports_error)
 
 BOOST_AUTO_TEST_CASE(csg_missing_variable_not_found)
 {
-    // 脚本本身合法，只是没有在请求的变量名下留下 shape
+    // The worker returns the expected failure category without letting an exception cross processes.
     BOOST_CHECK_THROW(OcctModel::CreateFromCsg("box csgStored 1 1 1", "csgNeverAssigned"), NotFoundError);
 }
 
@@ -267,18 +267,18 @@ BOOST_AUTO_TEST_CASE(csg_shape_carries_a_triangulation)
     BOOST_CHECK(cylinder.TriangleMesh().second.rows() > 12);
 }
 
-/// DRAW 仓库是进程级的，而 OCCT 不提供擦除接口：不清名时本次调用会静默读回上一次的几何
+/// 每次求值都在新 worker 中执行，不能读回前一次调用留下的默认变量
 BOOST_AUTO_TEST_CASE(csg_stale_bank_name_is_cleared)
 {
     const auto first = OcctModel::CreateFromCsg("box result 1 2 3");  // 落在默认的 result 上
     BOOST_CHECK_CLOSE(first.Volume(), 6.0f, 1e-3f);
 
-    // 第二段脚本什么都不产出，只能报 NotFoundError，不能返回上面那个 6mm³ 的盒子
+    // A second worker starts with a fresh interpreter, so neither invocation can reuse the old shape.
     BOOST_CHECK_THROW(OcctModel::CreateFromCsg("set unrelated 1"), NotFoundError);
     BOOST_CHECK_THROW(OcctModel::CreateFromCsg("set unrelated 2", "result"), NotFoundError);
 }
 
-/// DRAW 变量在整个进程里累积，中间变量也不例外：不清理时第二段脚本会读到上一段留下的操作数
+/// Intermediate DRAW variables do not survive the worker process that created them.
 BOOST_AUTO_TEST_CASE(csg_intermediate_variables_do_not_leak_across_calls)
 {
     const auto first = OcctModel::CreateFromCsg("box csgLeakA 3 3 3\n"
@@ -290,8 +290,8 @@ BOOST_AUTO_TEST_CASE(csg_intermediate_variables_do_not_leak_across_calls)
     BOOST_CHECK_THROW(OcctModel::CreateFromCsg("bfuse result csgLeakA csgLeakB"), RuntimeError);
 }
 
-/// 几何只在变量存活期间被 DRAW 仓库持有：每次调用都用新名字，也不能让仓库无限增长
-BOOST_AUTO_TEST_CASE(csg_bank_does_not_grow_with_repeated_calls)
+/// The parent process never evaluates scripts or accumulates DRAW variables.
+BOOST_AUTO_TEST_CASE(csg_worker_keeps_draw_state_out_of_the_host)
 {
     const std::size_t baseline = CsgBankExtent();
     for (int i = 0; i < 12; ++i)
@@ -300,32 +300,22 @@ BOOST_AUTO_TEST_CASE(csg_bank_does_not_grow_with_repeated_calls)
         const auto box = OcctModel::CreateFromCsg("box " + name + " 1 1 1", name);
         BOOST_CHECK_CLOSE(box.Volume(), 1.0f, 1e-3f);
     }
-    // 失败路径同样要清理，否则报错的脚本会成为泄漏的主要来源
+    // A failed worker must not leave host-side DRAW state behind either.
     BOOST_CHECK_THROW(OcctModel::CreateFromCsg("box csgGrowBad 1 1 1\nthisCommandDoesNotExist csgGrowBad"),
-                      InvalidArgumentError);
+                      RuntimeError);
     BOOST_CHECK_EQUAL(CsgBankExtent(), baseline);
 }
 
-/// 清理基线不能放在脚本可及的命名空间里：外部可控的 shapeName 和脚本本身都能占用同名变量，
-/// 基线一旦被覆写，清理就会反过来删掉属于后续调用的状态
-BOOST_AUTO_TEST_CASE(csg_internal_state_is_out_of_reach_of_scripts)
+/// Each new worker initializes its own interpreter and CSG setup state.
+BOOST_AUTO_TEST_CASE(csg_worker_initializes_draw_state_per_call)
 {
-    // setup 设置的进程级标志：任何调用都不能把它清掉（probe 无产出，正常应报 NotFoundError）
-    const char* const probe = "if {![info exists Draw_TOPOLOGY]} { error flagGone }\n";
-    BOOST_CHECK_THROW(OcctModel::CreateFromCsg(probe), NotFoundError);
-
-    const std::size_t baseline = CsgBankExtent();
-    // 把调用方可控的 shapeName 设成桥接层曾经用过的内部变量名
-    BOOST_CHECK_CLOSE(OcctModel::CreateFromCsg("box HSBA_CSG_SNAPSHOT 3 3 3", "HSBA_CSG_SNAPSHOT").Volume(), 27.0f,
-                      1e-3f);
-    // 脚本自己覆写那两个内部名，同样不得干扰清理
-    BOOST_CHECK_THROW(OcctModel::CreateFromCsg("set HSBA_CSG_SNAPSHOT junk\n"
-                                               "box HSBA_CSG_V 1 1 1",
-                                               "csgAbsent"),
-                      NotFoundError);
-
-    BOOST_CHECK_THROW(OcctModel::CreateFromCsg(probe), NotFoundError);
-    BOOST_CHECK_EQUAL(CsgBankExtent(), baseline);
+    const char* const probe =
+        "if {![info exists Draw_TOPOLOGY]} { error flagGone }\n"
+        "box result 2 3 4\n";
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        BOOST_CHECK_CLOSE(OcctModel::CreateFromCsg(probe).Volume(), 24.0f, 1e-3f);
+    }
 }
 
 #else  // !USE_OCCT_DRAW

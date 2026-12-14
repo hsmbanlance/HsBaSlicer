@@ -606,13 +606,13 @@ into `LibHsBaSlicer`), which is also where the policy store lives.
 ## Text CSG is compiled out
 
 A custom pipeline can describe its geometry as text instead of pointing at a model file:
-`HsBa.buildCsgModel(name, script)` feeds that text to OpenCASCADE's DRAW Test Harness, which is a
-full Tcl interpreter running inside this process. Nothing about it is sandboxed — `exec`, `open`,
-`source` and `file` are all reachable, so one request body is equivalent to a shell invocation on
-the server, and a script that trips an OCCT fault ends the whole process rather than the one job.
-A service that answers requests from the network must not offer that, so a REST-enabled build
-starts from `HSBA_ENABLE_TEXT_CSG=OFF` (which is what `AUTO` resolves to) and the feature is not
-compiled in at all:
+`HsBa.buildCsgModel(name, script)` feeds that text to OpenCASCADE's DRAW Test Harness. Each
+evaluation runs in a separate worker process, so Tcl `exit` or a native crash cannot terminate the
+server process. This is not an OS sandbox: the full Tcl interpreter still exposes `exec`, `open`,
+`source` and `file`, and the worker inherits the server user's filesystem and process permissions.
+Scripts can still do anything that user can; the worker has no CPU or memory quotas and is only
+terminated after its 600-second execution limit. REST-enabled builds therefore continue to resolve
+`HSBA_ENABLE_TEXT_CSG=AUTO` to `OFF` by default:
 
 - `GET /api/health` answers `"text_csg": false`, so a client can hide the feature instead of
   filing a job it knows will fail.
@@ -622,11 +622,10 @@ compiled in at all:
   over the C ABI sees the same answer as the HTTP layer.
 
 Nothing else changes: model files, the other pipelines and every other part of a Lua script still
-work. Text CSG and the [Lua policy](#lua-policy) are the two halves of one threat model, each
-covering its own surface: this switch removes the Tcl evaluation surface, that one takes `os`, `io`,
-`require` and the file API away from Lua a caller supplied. Both belong on before the `custom`
-endpoint stops being "a shell on the server for whoever writes the script" — with only CSG off,
-`pipeline_lua_source` can still `os.execute`, and with only the policy on, DRAW is still a full Tcl.
+work. Text CSG and the [Lua policy](#lua-policy) cover different script entry points, but neither
+is an OS sandbox. If untrusted clients can submit scripts, isolate the server process/container and
+its permissions separately. With only CSG off, `pipeline_lua_source` can still use `os.execute`;
+with only the Lua policy on, DRAW remains full Tcl.
 
 To restore the feature in a deployment build, configure with `-DHSBA_ENABLE_TEXT_CSG=ON` (and keep
 the `text-csg` vcpkg manifest feature installed, which provides `opencascade[tcl]`). The

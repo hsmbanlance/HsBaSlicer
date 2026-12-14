@@ -30,9 +30,10 @@ endif()
 #
 # Two questions, therefore two option names. HSBA_ENABLE_TEXT_CSG is declared and resolved in the
 # root CMakeLists (AUTO by default) and decides whether the bridge is compiled at all: a REST server
-# build resolves it to OFF, because the bridge is a Tcl interpreter fed by whatever script a client
-# posts. HSBA_REQUIRE_TEXT_CSG only decides what a missing DRAW module costs a build that did ask
-# for the bridge - configuration failure by default, degradation when it is named OFF.
+# build resolves it to OFF by default because Tcl scripts retain the server user's OS permissions,
+# even though evaluation runs in a separate worker process. HSBA_REQUIRE_TEXT_CSG only decides what
+# a missing DRAW module costs a build that did ask for the bridge - configuration failure by default,
+# degradation when it is named OFF.
 option(HSBA_REQUIRE_TEXT_CSG
        "Fail configuration when text CSG was asked for but the OCCT DRAW Test Harness is unavailable" ON)
 
@@ -48,6 +49,10 @@ if(NOT HSBA_ENABLE_TEXT_CSG)
   message(STATUS "Text CSG (OCCT DRAW Test Harness): left out by HSBA_ENABLE_TEXT_CSG=OFF")
 elseif(OpenCASCADE_WITH_TCL AND TARGET TKDraw AND TARGET TKTopTest)
   target_compile_definitions(HsBaSlicerCADModel PUBLIC USE_OCCT_DRAW)
+  target_sources(HsBaSlicerCADModel PRIVATE OcctCsgProcess.cpp)
+  add_executable(HsBaCsgWorker OcctCsgWorkerMain.cpp)
+  set_target_properties(HsBaCsgWorker PROPERTIES DEBUG_POSTFIX "")
+  target_link_libraries(HsBaCsgWorker PRIVATE HsBaSlicerCADModel)
   # The exit-time Tcl_Exit fault that ~Draw_Interpretor() triggers is specific to a static
   # link, where the opencascade[tcl] overlay merges libtcl into every consumer - the same
   # thing that makes Tcl_FindExecutable linkable there. Reuse the root's authoritative
@@ -61,14 +66,14 @@ elseif(OpenCASCADE_WITH_TCL AND TARGET TKDraw AND TARGET TKTopTest)
   set(HSBA_TEXT_CSG_ENABLED ON PARENT_SCOPE)
   message(STATUS "Text CSG (OCCT DRAW Test Harness): enabled")
   # Enabled together with the REST server is a deliberate risk decision, so it has to be visible:
-  # every custom-pipeline job can be handed a CSG script by an HTTP client, and that script runs as
-  # Tcl inside this process. AUTO resolves to OFF for exactly that combination; reaching here means
-  # someone named -DHSBA_ENABLE_TEXT_CSG=ON anyway.
+  # every custom-pipeline job can be handed a CSG script by an HTTP client, and worker Tcl retains
+  # the server user's OS permissions. AUTO resolves to OFF for exactly that combination; reaching
+  # here means someone named -DHSBA_ENABLE_TEXT_CSG=ON anyway.
   if(HSBA_BUILD_REST_API)
     message(WARNING
-      "Text CSG is enabled while HsBaSlicerRestServer is built: a client-posted CSG script runs as "
-      "Tcl inside the server process and can take it down. Drop HSBA_ENABLE_TEXT_CSG back to AUTO "
-      "(and the text-csg vcpkg feature) for a deployment build.")
+      "Text CSG is enabled while HsBaSlicerRestServer is built: scripts run in a separate worker process, "
+      "but still have the server user's OS permissions (including Tcl exec/open). This is not an OS sandbox; "
+      "only enable it for trusted clients.")
   endif()
 elseif(HSBA_REQUIRE_TEXT_CSG)
   # An OpenCASCADE package without the Draw module compiles and tests fine while every CSG

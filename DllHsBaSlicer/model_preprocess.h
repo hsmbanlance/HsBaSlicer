@@ -236,7 +236,7 @@ extern "C"
      * @brief Check whether this build can evaluate CSG scripts.
      *
      * Text CSG needs OpenCASCADE built with its Draw module (vcpkg feature
-     * opencascade[tcl]), and the bridge embeds a full Tcl interpreter. A build that answers
+     * opencascade[tcl]); each evaluation runs in an isolated worker process. A build that answers
      * network requests therefore leaves it out on purpose - HSBA_ENABLE_TEXT_CSG defaults to
      * OFF there, and the bridge then stays out even when the package does provide DRAW - while
      * any other build refuses to configure without the module unless the option was lowered by
@@ -256,8 +256,9 @@ extern "C"
      * (bcut, bfuse, bcommon), with Tcl set/expr available for parameters. The model can
      * then be queried, transformed and sliced like any model loaded from a file.
      *
-     * Scripts are not sandboxed: the interpreter is a full Tcl one, so only scripts from a
-     * trusted source should be passed here.
+     * Each evaluation uses a short-lived worker, containing Tcl exit and native crashes. This is
+     * not an OS sandbox: the full Tcl interpreter retains the worker user's filesystem and process
+     * permissions. Only scripts from a trusted source should be passed here.
      *
      * @param name Unique model name (UTF-8); an existing name is reported as a failure
      *             rather than silently replaced.
@@ -265,6 +266,8 @@ extern "C"
      * @param shape_name DRAW variable holding the result; NULL or "" selects "result".
      * @param error_out Optional buffer for a NUL-terminated UTF-8 reason. It is written on
      *                  every call - empty on success - so one print covers both outcomes.
+     *                  Worker-side C++ failures are reported as worker exit failures; exceptions
+     *                  are not caught in the worker.
      * @param error_cap Size of @p error_out in bytes including the terminator; ignored when
      *                  @p error_out is NULL. A longer message is truncated, never dropped.
      * @return Opaque model handle (release with HsBaReleaseModelHandle), NULL on failure.

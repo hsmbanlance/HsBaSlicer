@@ -128,3 +128,11 @@ HsBaVersion
 HsBaSlicerConverter
 HsBaSlicerProto
 )
+
+if(TARGET HsBaCsgWorker)
+  add_dependencies(DllHsBaSlicer HsBaCsgWorker)
+  add_custom_command(TARGET DllHsBaSlicer POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      $<TARGET_FILE:HsBaCsgWorker> $<TARGET_FILE_DIR:DllHsBaSlicer>
+  )
+endif()

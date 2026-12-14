@@ -15,6 +15,10 @@
 
 #include <Eigen/Geometry>
 
+#ifdef USE_OCCT
+#include <Standard_Failure.hxx>
+#endif
+
 #include "LibHsBaSlicer/Preprocess/model_preprocess.hpp"
 #include "base/error.hpp"
 
@@ -492,8 +496,7 @@ HSBA_SLICER_API void* HsBaBuildCsgModel(const char* name, const char* script, co
 #ifdef USE_OCCT
     try
     {
-        // BuildCsgModel funnels every foreign failure into the RuntimeError family, which is what
-        // this boundary is allowed to catch; what() carries the DRAW or OCCT wording already.
+        // Project failures stay in the RuntimeError family at this C boundary.
         auto model = HsBa::Slicer::BuildCsgModel(name, script, shape_name ? shape_name : "");
         return ToHandle(std::move(model));
     }
@@ -502,6 +505,13 @@ HSBA_SLICER_API void* HsBaBuildCsgModel(const char* name, const char* script, co
         WriteReason(error_out, error_cap, ex.what());
         return nullptr;
     }
+#ifdef USE_OCCT
+    catch (const Standard_Failure& ex)
+    {
+        WriteReason(error_out, error_cap, ex.what());
+        return nullptr;
+    }
+#endif
 #else
     WriteReason(error_out, error_cap, "HsBaBuildCsgModel: this build has no OCCT CAD kernel");
     return nullptr;

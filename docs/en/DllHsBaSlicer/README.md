@@ -124,10 +124,11 @@ count depends on the kernel's deflection settings.
 
 When OpenCASCADE is built with its Draw module (vcpkg feature `text-csg`, which adds the port
 feature `opencascade[tcl]`), a B-Rep model can be defined by a *text* CSG script instead of a file.
-Scripts are not sandboxed: the interpreter is a full Tcl one, so only scripts from a trusted source
-should be passed. That is also why the feature is compiled out of the REST server build —
-`HSBA_ENABLE_TEXT_CSG` defaults to `AUTO`, which resolves to off there, and a request body is not a
-trusted source. `HsBaTextCsgAvailable()` reports the build state either way.
+Each evaluation runs in a short-lived worker process, protecting the DLL host from Tcl `exit` and
+native worker crashes. This is crash isolation, not an OS sandbox: scripts still have the worker's
+filesystem and process permissions. The feature remains compiled out of REST server builds by
+default — `HSBA_ENABLE_TEXT_CSG` resolves `AUTO` to off there, and request bodies are untrusted.
+`HsBaTextCsgAvailable()` reports the build state either way.
 
 ```c
 int   HsBaTextCsgAvailable(void);                                              // 1 if HsBaBuildCsgModel can succeed
