@@ -64,8 +64,7 @@ public:
         writablePattern.push_back('\0');
         if (::mkdtemp(writablePattern.data()) == nullptr)
         {
-            throw IOError("Unable to create the temporary CSG workspace (POSIX error " +
-                          std::to_string(errno) + ")");
+            throw IOError("Unable to create the temporary CSG workspace (POSIX error " + std::to_string(errno) + ")");
         }
         myPath = std::filesystem::path(writablePattern.data());
 #else
@@ -100,10 +99,7 @@ public:
         std::filesystem::remove_all(myPath, ignored);
     }
 
-    const std::filesystem::path& Path() const
-    {
-        return myPath;
-    }
+    const std::filesystem::path& Path() const { return myPath; }
 
     TemporaryWorkspace(const TemporaryWorkspace&) = delete;
     TemporaryWorkspace& operator=(const TemporaryWorkspace&) = delete;
@@ -166,7 +162,7 @@ std::filesystem::path WorkerPath()
     if (const char* const configuredPath = std::getenv("HSBA_CSG_WORKER_PATH");
         configuredPath != nullptr && configuredPath[0] != '\0')
     {
-        const std::filesystem::path path = std::filesystem::u8path(configuredPath);
+        const std::filesystem::path path = configuredPath;
         std::error_code error;
         if (std::filesystem::is_regular_file(path, error))
         {
@@ -282,8 +278,8 @@ int RunWorkerProcess(const std::filesystem::path& workerPath, const std::filesys
     }
     ProcessHandles handles{processInfo.hProcess, processInfo.hThread};
 
-    constexpr DWORD timeoutMilliseconds = static_cast<DWORD>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(kWorkerTimeout).count());
+    constexpr DWORD timeoutMilliseconds =
+        static_cast<DWORD>(std::chrono::duration_cast<std::chrono::milliseconds>(kWorkerTimeout).count());
     const DWORD waitResult = WaitForSingleObject(handles.process, timeoutMilliseconds);
     if (waitResult == WAIT_TIMEOUT)
     {
@@ -302,8 +298,8 @@ int RunWorkerProcess(const std::filesystem::path& workerPath, const std::filesys
     DWORD exitCode = 0;
     if (!GetExitCodeProcess(handles.process, &exitCode))
     {
-        throw RuntimeError("Unable to read the CSG worker exit code (Windows error " +
-                           std::to_string(GetLastError()) + ")");
+        throw RuntimeError("Unable to read the CSG worker exit code (Windows error " + std::to_string(GetLastError()) +
+                           ")");
     }
     return static_cast<int>(exitCode);
 }
@@ -315,10 +311,10 @@ int RunWorkerProcess(const std::filesystem::path& workerPath, const std::filesys
     const std::string request = requestPath.string();
     const std::string result = resultPath.string();
     const std::string error = errorPath.string();
-    std::array<char*, 8> arguments = {const_cast<char*>(worker.c_str()), const_cast<char*>("--request"),
+    std::array<char*, 8> arguments = {const_cast<char*>(worker.c_str()),  const_cast<char*>("--request"),
                                       const_cast<char*>(request.c_str()), const_cast<char*>("--result"),
-                                      const_cast<char*>(result.c_str()), const_cast<char*>("--error"),
-                                      const_cast<char*>(error.c_str()), nullptr};
+                                      const_cast<char*>(result.c_str()),  const_cast<char*>("--error"),
+                                      const_cast<char*>(error.c_str()),   nullptr};
 
     pid_t process = 0;
     const int spawnError = posix_spawn(&process, worker.c_str(), nullptr, nullptr, arguments.data(), environ);
