@@ -1,4 +1,4 @@
-/// @file module_anchor.cpp
+﻿/// @file module_anchor.cpp
 /// @brief Anchor source to ensure CMake generates the static library archive.
 ///
 /// A static library with ONLY CXX_MODULES FILE_SET sources may not trigger

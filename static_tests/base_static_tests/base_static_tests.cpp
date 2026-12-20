@@ -25,6 +25,16 @@ struct magic_enum::customize::enum_range<EnumWithInvidValue>
     static constexpr int min = static_cast<int>(EnumWithInvidValue::Unknown);
     static constexpr int max = static_cast<int>(EnumWithInvidValue::UnDefined);
 };
+// magic_enum rejects a named value that lies outside the customized range, so the negative
+// sentinel has to be hidden from reflection explicitly instead of being dropped by the range.
+namespace magic_enum::customize
+{
+template <>
+constexpr customize_t enum_name<EnumWithInvidValue>(EnumWithInvidValue value) noexcept
+{
+    return value == EnumWithInvidValue::Invalid ? invalid_tag : default_tag;
+}
+}  // namespace magic_enum::customize
 
 static_assert(HsBa::Slicer::Utils::EnumName<Enum::First>() == "First");
 static_assert(HsBa::Slicer::Utils::EnumName<Enum::Second>() == "Second");
